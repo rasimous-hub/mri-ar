@@ -1,0 +1,1345 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>МРТ на лице — прототип</title>
+<style>
+body{margin:0;font:14px system-ui,sans-serif;background:#111;color:#eee}
+header{padding:10px 16px;background:#3a1d1d}
+main{display:flex;flex-wrap:wrap;gap:12px;padding:12px}
+section{background:#1c1c1c;border-radius:8px;padding:10px;width:520px;max-width:100%;box-sizing:border-box}
+#view3d canvas{width:100%!important;height:auto!important;touch-action:none}
+#viewer{width:100%;flex-basis:100%}
+#bar{display:flex;flex-wrap:wrap;gap:4px}
+#bar button{position:relative;min-width:58px;font-size:20px;line-height:1.1;background:#2c2c2c;color:#eee;border:1px solid #444;border-radius:6px;margin:0;padding:6px 4px;-webkit-touch-callout:none;user-select:none}
+#bar button small{display:block;font-size:10px}
+#bar button.on{border-color:#4ad;background:#1d3b4d}
+#bar button b{position:absolute;top:1px;right:3px;font-size:10px;color:#6f6}
+#grid{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0;max-width:1100px}
+.pane{position:relative;aspect-ratio:1;background:#000;min-width:0;overflow:hidden}
+.pane canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+#cell3d canvas{width:100%!important;height:100%!important}
+#grid.one{grid-template-columns:1fr;max-width:800px}
+#grid.one .pane:not(.solo){display:none}
+#viewer.big{position:fixed;inset:0;z-index:90;overflow:auto;border-radius:0}
+#viewer.big .hint,#viewer.big h3{display:none}
+#viewer.big #grid{max-width:calc((100vh - 150px) * 1);margin:6px auto}
+#viewer.big #grid.one{max-width:calc(100vh - 150px)}
+input,select{max-width:100%}
+@media(max-width:600px){main{padding:6px}input[type=range]{width:100%}}
+h3{margin:0 0 8px}
+button{padding:6px 12px;margin:2px;cursor:pointer}
+input[type=range]{width:220px;vertical-align:middle}
+canvas{display:block;max-width:100%}
+#stage{position:relative}
+#video{width:100%;display:block}
+#screen{position:relative}
+#hud{position:absolute;left:6px;top:6px;z-index:2;background:rgba(0,0,0,.6);padding:4px;border-radius:6px;pointer-events:none;font-size:12px}
+#thumb{display:block;width:96px}
+.lay{display:inline-block;margin:4px 12px 4px 0}
+#thumb[hidden]{display:none}
+#hud{max-width:70%}
+#screen.big #hud{top:56px}
+#touch{position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:#ffe14d;box-shadow:0 0 0 2px #000;pointer-events:none}
+#ring.locked{border-color:#ff4d4d!important}
+#ring{position:absolute;width:22px;height:22px;margin:-13px;border:3px solid #0f6;border-radius:50%;pointer-events:none}
+#clip{overflow:hidden;position:relative;touch-action:none}
+#stage{transform-origin:center}
+#full{position:static}
+#screen.big{position:fixed;inset:0;z-index:100;background:#000;display:flex;align-items:center;justify-content:center}
+#screen.big #clip{width:min(100vw,calc(100vh * var(--ar,1.7778)));width:min(100vw,calc(100dvh * var(--ar,1.7778)))}
+#screen.big #flip{position:absolute;left:12px;top:max(12px,env(safe-area-inset-top));opacity:.8}
+#screen.big #full{position:absolute;right:12px;top:max(12px,env(safe-area-inset-top));opacity:.8}
+#over{position:absolute;inset:0;width:100%;height:100%}
+.hint{color:#aaa;margin:6px 0}
+#status{color:#ffd479;min-height:20px}
+label{display:block;margin:4px 0}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script src="https://cdn.jsdelivr.net/npm/dicom-parser@1.8.21/dist/dicomParser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/src/cv.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/src/aruco.js"></script>
+</head><body>
+<header><b>Учебный прототип. Не навигация:</b> не использовать для разметки разреза и выбора доступа. Снимки и видео обрабатываются в браузере и никуда не отправляются.</header>
+<main>
+<section><h3>1. МРТ</h3>
+<div>Папка с DICOM: <input type="file" id="dir" webkitdirectory multiple></div>
+<div>или отдельные файлы: <input type="file" id="files" multiple></div>
+<div id="seriesRow" hidden>Серия: <select id="series" style="max-width:420px"></select></div>
+<div class="hint" id="report"></div>
+<div><button id="demo">Тестовая «голова»</button></div>
+<div id="status">Нужна объёмная серия (3D T1, срезы ~1 мм), лицо с носом целиком.</div>
+<label>Порог кожи <input type="range" id="thr" min="0" max="100"> <button id="rebuild">Перестроить</button></label>
+<h3>2. Точки на лице</h3>
+<div class="hint" id="prompt">Сначала загрузи МРТ.</div>
+<div id="view3d"></div>
+<div class="hint">Крутить мышью, колесо приближает, клик ставит точку. «Правый» и «левый» всегда со стороны пациента.</div>
+<button id="undo">Отменить точку</button>
+</section>
+<section><h3>3. Камера</h3>
+<button id="cam">Включить камеру</button> <button id="recal">Перекалибровать</button> <span id="fit"></span>
+<label>Слежение <select id="track"><option value="face">по лицу</option><option value="cube">по кубу 60 мм (штатив)</option><option value="flat">по плоскому квадрату</option></select></label>
+<div id="markRow" hidden><label>Чёрный квадрат на кубе, мм (измерь линейкой) <input type="number" id="msize" min="20" max="120" step="0.5" value="48"></label>
+<button id="calib">🎯 Калибровать камеру</button> <span id="calibInfo" class="hint"></span><br>
+<button id="bind">📌 Привязать маркер</button> <button id="bindDone" hidden>Хватит этого</button>
+<div class="hint">Голова и куб неподвижны, лицо анфас и куб в кадре. Поставь на МРТ 6 точек и нажми «Привязать»: сначала анфас, потом камеру вбок и на другую сторону, каждый раз на секунду замри. Дальше лицо можно закрывать. Задели куб или голову — привязывай заново.</div></div>
+<label>Зум <input type="range" id="zoom" min="1" max="5" step="0.1" value="1"> <span id="zn">×1</span></label>
+<div class="hint">Зум цифровой: двумя пальцами или колесом по видео; увеличенную картинку можно тащить.</div>
+<div id="screen"><div id="clip"><div id="stage"><video id="video" autoplay playsinline muted></video><canvas id="over"></canvas><div id="ring" hidden></div><div id="touch" hidden></div></div></div><div id="hud" hidden><canvas id="thumb"></canvas><div id="hudText"></div></div><button id="full">⛶ На весь экран</button> <button id="flip">🔄 Сменить камеру</button></div>
+<div id="layers">Слои: <label class="lay"><input type="checkbox" id="laySkin" checked> кожа</label> <label class="lay"><input type="checkbox" id="layTumor" checked> опухоль</label> <label class="lay"><input type="checkbox" id="layBone" checked> кость (из КТ)</label><br>
+<label class="lay"><input type="checkbox" id="contour"> ✏️ только контуры</label></div>
+<label>Прозрачность кожи <input type="range" id="opSkin" min="0" max="100" value="30"></label>
+<label>Сдвиг по горизонтали <input type="range" id="dx" min="-100" max="100" value="0"></label>
+<label>Сдвиг по вертикали <input type="range" id="dy" min="-100" max="100" value="0"></label>
+<label>Масштаб <input type="range" id="ds" min="80" max="120" value="100"></label>
+<label>Сглаживание <input type="range" id="smooth" min="0" max="90" value="50"></label>
+<h3>Фьюжн КТ + МРТ</h3>
+<div class="hint">Основой держи МРТ (по нему лицо и точки). КТ того же пациента добавь здесь.</div>
+<label>Добавить папку с КТ <input type="file" id="dir2" webkitdirectory multiple></label>
+<label>или файлы КТ <input type="file" id="files2" multiple></label>
+<label>Вторая серия <select id="series2"></select></label>
+<button id="fuse">Совместить</button>
+<div id="fuseInfo" style="color:#ffd479"></div>
+<div id="fuseCtl" hidden>
+<label>МРТ ↔ КТ <input type="range" id="mix" min="0" max="100" value="50"></label>
+<label>Окно КТ <select id="win"><option value="40,400">мягкие ткани</option><option value="40,80">мозг</option><option value="500,2000">кость</option></select></label>
+<label><input type="checkbox" id="checker"> шахматка (проверка совмещения)</label>
+<label><input type="checkbox" id="bone"> кость в 3D</label>
+<details><summary>Ручная поправка</summary><div id="manual"></div></details>
+</div>
+<h3>Окно в голову</h3>
+<label><input type="checkbox" id="winOn"> 🪟 разрез со стороны камеры</label>
+<label>Глубина разреза <input type="range" id="depth" min="0" max="100" value="30"> <span id="depthInfo"></span></label>
+<div class="hint">Всё, что ближе к камере, срезается, на разрезе настоящая МРТ. Обходи голову и смотри с любой стороны. Глубину меняй щипком вверх-вниз: разжал пальцы — осталась.</div>
+<h3>Срез на голове</h3>
+<label><input type="checkbox" id="showPlane" checked> показывать срез</label>
+<label>Плоскость <select id="axis"></select></label>
+<label>Положение <input type="range" id="pos" min="0" max="0"> <span id="pn"></span></label>
+<label>Управление <select id="ctl"><option value="pinch">щипок пальцами</option><option value="wand">указка с цветным колпачком</option></select></label>
+<div id="wandRow" hidden><button id="lockBtn">🔓 Зафиксировать срез</button><br><button id="pick">🎯 Запомнить цвет колпачка</button> <span id="presets">или готовый цвет: <button type="button" data-h="130" data-t="35" style="background:hsl(130,85%,45%);color:#fff">зелёный</button><button type="button" data-h="215" data-t="28" style="background:hsl(215,85%,45%);color:#fff">синий</button><button type="button" data-h="330" data-t="28" style="background:hsl(330,85%,45%);color:#fff">розовый</button><button type="button" data-h="55" data-t="13" style="background:hsl(55,85%,45%);color:#fff">жёлтый</button></span> <span id="wandInfo"></span></div>
+<div class="hint" id="pinchInfo">Щипок: сведи большой и указательный пальцы и веди рукой. Указка: веди колпачком по голове (жёлтая точка), срез идёт через эту точку. Зафиксировать: задержи на 1,5 с, закрой колпачок пальцем или нажми кнопку.</div>
+</section>
+<section id="viewer"><h3>4. Просмотр МРТ/КТ и опухоль</h3>
+<div id="bar"></div>
+<div class="hint">Левый клик по значку назначает инструмент на левую кнопку мыши (Л), правый клик — на правую (П). Колесо листает срезы, средняя кнопка двигает, двойной клик разворачивает окно. На телефоне: один палец — инструмент Л, два — зум и перемещение.</div>
+<div id="grid"><div class="pane"><canvas></canvas></div><div class="pane"><canvas></canvas></div><div class="pane"><canvas></canvas></div><div class="pane" id="cell3d"></div></div>
+<div id="tinfo" style="color:#ffd479;min-height:20px"></div>
+<details><summary>Настройки выделения опухоли</summary>
+<label>Размер кисти <input type="range" id="brush" min="1" max="12" value="3"></label>
+<label>Допуск яркости (авто) <input type="range" id="tol" min="3" max="50" value="15"></label>
+<label>Макс. радиус, мм (авто) <input type="range" id="rad" min="5" max="50" value="25"> <span id="rn">25</span></label></details>
+<button id="undoT">↶ Отменить</button> <button id="clearT">Убрать опухоль</button>
+</section>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+const $=id=>document.getElementById(id);
+const say=t=>$('status').textContent=t;
+let facing='user';
+const fail=err=>say('Ошибка: '+(err.message||err));
+const tick=()=>new Promise(r=>setTimeout(r,30));
+const POINTS=[["наружный угол ПРАВОГО глаза",33],["внутренний угол ПРАВОГО глаза",133],["внутренний угол ЛЕВОГО глаза",362],["наружный угол ЛЕВОГО глаза",263],["переносица (самое глубокое место между глазами)",168],["кончик носа",4]];
+let vol=null,picks=[],tumor=null,dmax=1;
+
+/* ---------- DICOM ---------- */
+let seriesList=[],current=0,sec=null;
+const PLAIN=['1.2.840.10008.1.2','1.2.840.10008.1.2.1'], LOSSLESS=['1.2.840.10008.1.2.4.57','1.2.840.10008.1.2.4.70'];
+let jpeg=null;
+const nums=s=>s?s.split('\\').map(Number):null;
+const item=(ds,tag)=>ds?.elements[tag]?.items?.[0]?.dataSet;
+function parse(bytes){
+  try{return dicomParser.parseDicom(bytes);}
+  catch(e){return dicomParser.parseDicom(bytes,{TransferSyntaxUID:'1.2.840.10008.1.2'});} // файлы без заголовка
+}
+async function readFile(bytes,series,bad){
+  let d;try{d=parse(bytes);}catch(e){bad['не DICOM']=(bad['не DICOM']||0)+1;return;}
+  const fail=why=>bad[why]=(bad[why]||0)+1;
+  const px=d.elements.x7fe00010; if(!px)return fail('без картинки (DICOMDIR, отчёты)');
+  const ts=(d.string('x00020010')||PLAIN[0]).trim();
+  if(!PLAIN.includes(ts)&&!LOSSLESS.includes(ts))return fail('неподдерживаемое сжатие '+ts);
+  const rows=d.uint16('x00280010'),cols=d.uint16('x00280011');
+  if(d.uint16('x00280100')!==16)return fail('не 16 бит (скриншоты, цветные)');
+  const signed=d.uint16('x00280103')===1,frames=d.intString('x00280008')||1;
+  const shared=item(d,'x52009229'),perFrame=d.elements.x52009230?.items;
+  for(let f=0;f<frames;f++){
+    const own=perFrame?.[f]?.dataSet;
+    const group=tag=>item(own,tag)||item(shared,tag);
+    const pos=nums(group('x00209113')?.string('x00200032')||d.string('x00200032'));
+    const ori=nums(group('x00209116')?.string('x00200037')||d.string('x00200037'));
+    const sp=nums(group('x00289110')?.string('x00280030')||d.string('x00280030'));
+    if(!pos||!ori||!sp){fail('нет геометрии среза');continue;}
+    const key=[d.string('x0020000e'),rows,cols,...ori.map(v=>v.toFixed(2))].join('|');
+    if(!series.has(key))series.set(key,{name:d.string('x0008103e')||'без названия',mod:d.string('x00080060')||'?',rows,cols,slices:[]});
+    const pt=group('x00289145')||d;
+    series.get(key).slices.push({bytes,d,px,ts,frame:f,frames,signed,pos,ori,sp,slope:+(pt.string('x00281053')||1),inter:+(pt.string('x00281052')||0)});
+  }
+}
+async function loadDicom(files,append){
+  if(!files.length){say('Браузер не получил ни одного файла. Выбери файлы кнопкой «или отдельные файлы».');return;}
+  const series=new Map(),bad={};
+  for(let i=0;i<files.length;i++){
+    if(i%50==0){say(`Читаю файлы: ${i} из ${files.length}…`);await tick();}
+    await readFile(new Uint8Array(await files[i].arrayBuffer()),series,bad);
+  }
+  const found=[...series.values()].map(s=>{
+    const o=s.slices[0].ori,n=new THREE.Vector3(o[0],o[1],o[2]).cross(new THREE.Vector3(o[3],o[4],o[5]));
+    const depth=x=>n.dot(new THREE.Vector3(...x.pos));
+    s.slices.sort((a,b)=>depth(a)-depth(b));
+    // в диффузии и динамике на одной позиции много кадров: берём по одному
+    s.slices=s.slices.filter((x,i,a)=>!i||depth(x)-depth(a[i-1])>.01);
+    s.step=s.slices.length>1?(depth(s.slices.at(-1))-depth(s.slices[0]))/(s.slices.length-1):0;
+    return s;
+  }).filter(s=>s.slices.length>=10)
+    .sort((a,b)=>(a.step>2)-(b.step>2)||b.slices.length-a.slices.length);
+  const added=append?seriesList.length:0;
+  seriesList=append?[...seriesList,...found]:found;
+  const report=`Файлов: ${files.length}. `+Object.entries(bad).map(([k,v])=>`${k}: ${v}`).join('; ');
+  const sel=$('series');sel.innerHTML='';
+  seriesList.forEach((s,i)=>sel.add(new Option(`${s.mod} · ${s.name} · ${s.slices.length} срезов · шаг ${s.step.toFixed(1)} мм`,i)));
+  $('seriesRow').hidden=!seriesList.length;
+  const s2=$('series2');s2.innerHTML='';[...sel.options].forEach(o=>s2.add(new Option(o.text,o.value)));
+  const ct=seriesList.findIndex((s,i)=>s.mod==='CT'&&i>=added);if(ct>=0)s2.value=ct;
+  if(append){$('report').textContent=report;sel.value=current;say(found.length?'Серии добавлены. Выбери КТ и жми «Совместить».':'В добавленных файлах нет подходящей серии. '+report);return;}
+  if(!seriesList.length){say('Подходящих серий нет (нужно от 10 срезов). '+report);return;}
+  $('report').textContent=report;
+  const mr=seriesList.findIndex(s=>s.mod==='MR'&&s.step<=2);
+  sel.value=Math.max(0,mr);await useSeries(+sel.value);
+}
+async function pixels(x,rows,cols){
+  const n=rows*cols;let buf;
+  if(PLAIN.includes(x.ts)){const at=x.px.dataOffset+x.frame*n*2;buf=x.bytes.slice(at,at+n*2).buffer;}
+  else{
+    jpeg??=await import('https://cdn.jsdelivr.net/npm/jpeg-lossless-decoder-js@2.1.2/release/lossless.js');
+    const table=x.px.basicOffsetTable,count=x.px.fragments.length;
+    let raw;
+    if(x.frames===1)raw=dicomParser.readEncapsulatedPixelDataFromFragments(x.d,x.px,0,count);
+    else if(count===x.frames)raw=dicomParser.readEncapsulatedPixelDataFromFragments(x.d,x.px,x.frame,1);
+    else if(table.length)raw=dicomParser.readEncapsulatedImageFrame(x.d,x.px,x.frame);
+    else throw new Error('не могу разделить сжатые кадры, экспортируй без сжатия');
+    const out=new jpeg.Decoder().decode(raw.slice().buffer,0,raw.length,2);
+    buf=out.buffer??out;
+  }
+  return x.signed?new Int16Array(buf,0,n):new Uint16Array(buf,0,n);
+}
+async function buildVolume(i){
+  const s=seriesList[i],sl=s.slices,first=sl[0];
+  say('Собираю объём…');await tick();
+  const o=first.ori,r=new THREE.Vector3(o[0],o[1],o[2]),c=new THREE.Vector3(o[3],o[4],o[5]);
+  const step=new THREE.Vector3(...sl.at(-1).pos).sub(new THREE.Vector3(...first.pos)).divideScalar(sl.length-1);
+  const [rowSp,colSp]=first.sp,k=Math.max(1,Math.ceil(Math.max(s.rows,s.cols)/256));
+  const nx=Math.floor(s.cols/k),ny=Math.floor(s.rows/k),nz=sl.length,data=new Float32Array(nx*ny*nz);
+  for(let z=0;z<nz;z++){
+    const x0=sl[z],p=await pixels(x0,s.rows,s.cols);
+    for(let y=0;y<ny;y++)for(let x=0;x<nx;x++)data[z*nx*ny+y*nx+x]=p[y*k*s.cols+x*k]*x0.slope+x0.inter;
+  }
+  return {nx,ny,nz,data,mod:s.mod,o:new THREE.Vector3(...first.pos),a:r.multiplyScalar(colSp*k),b:c.multiplyScalar(rowSp*k),c:step};
+}
+async function useSeries(i){
+  const s=seriesList[i];current=i;
+  setVolume(await buildVolume(i));
+  if(s.step>2)say(`Внимание: шаг срезов ${s.step.toFixed(1)} мм, лицо будет «ступеньками». Нужна тонкая 3D-серия.`);
+}
+function demoVolume(){
+  const nx=96,ny=96,nz=96,data=new Float32Array(nx*ny*nz),h=2.2;
+  const e=(x,y,z,cx,cy,cz,rx,ry,rz)=>((x-cx)/rx)**2+((y-cy)/ry)**2+((z-cz)/rz)**2<1;
+  for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+    const X=(x-48)*h,Y=(y-48)*h,Z=(z-48)*h; // LPS: -Y вперёд
+    let v=5;
+    if(e(X,Y,Z,0,0,0,75,90,95)||e(X,Y,Z,0,-90,-10,12,18,22))v=200;
+    if(e(X,Y,Z,-32,-84,10,13,9,8)||e(X,Y,Z,32,-84,10,13,9,8))v=5;
+    if(e(X,Y,Z,0,8,22,62,72,60))v=300;
+    if(e(X,Y,Z,35,-20,35,16,16,16))v=600;
+    data[z*nx*ny+y*nx+x]=v;
+  }
+  setVolume({nx,ny,nz,data,o:new THREE.Vector3(-48*h,-48*h,-48*h),a:new THREE.Vector3(h,0,0),b:new THREE.Vector3(0,h,0),c:new THREE.Vector3(0,0,h)});
+}
+const toMM=(x,y,z)=>vol.o.clone().addScaledVector(vol.a,x).addScaledVector(vol.b,y).addScaledVector(vol.c,z);
+function setVolume(v){
+  vol=v; picks=[]; ref=null; resetMarker(); tumor=null; contours=new Map(); history=[]; $('tinfo').textContent=''; clearFusion();
+  const sample=[];for(let i=0;i<v.data.length;i+=97)sample.push(v.data[i]);
+  sample.sort((a,b)=>a-b); dmax=sample[Math.floor(sample.length*.995)]||1;
+  $('thr').value=12;
+  setMesh(tumorGroup,null); buildSkin(); setupPlane(); setupViewer(); drawPlane(); updatePrompt(); drawMarkers();
+}
+
+/* ---------- поверхности (surface nets) ---------- */
+function surface(f,nx,ny,nz,iso,map){
+  const verts=[],idx=[],cell=new Int32Array(nx*ny*nz).fill(-1),at=(x,y,z)=>f[z*nx*ny+y*nx+x];
+  const C=[[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,0,1],[1,0,1],[0,1,1],[1,1,1]];
+  const E=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+  for(let z=0;z<nz-1;z++)for(let y=0;y<ny-1;y++)for(let x=0;x<nx-1;x++){
+    const val=C.map(c=>at(x+c[0],y+c[1],z+c[2]));
+    let sx=0,sy=0,sz=0,n=0;
+    for(const [i,j] of E){
+      if((val[i]>iso)===(val[j]>iso))continue;
+      const t=(iso-val[i])/(val[j]-val[i]);
+      sx+=C[i][0]+t*(C[j][0]-C[i][0]);sy+=C[i][1]+t*(C[j][1]-C[i][1]);sz+=C[i][2]+t*(C[j][2]-C[i][2]);n++;
+    }
+    if(!n)continue;
+    cell[z*nx*ny+y*nx+x]=verts.length/3;
+    const p=map(x+sx/n,y+sy/n,z+sz/n);verts.push(p.x,p.y,p.z);
+  }
+  const d=[[1,0,0],[0,1,0],[0,0,1]],N=[nx,ny,nz];
+  for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++)for(let ax=0;ax<3;ax++){
+    const p=[x,y,z],u=(ax+1)%3,v=(ax+2)%3;
+    if(p[ax]>=N[ax]-1||p[u]<1||p[v]<1||p[u]>=N[u]-1||p[v]>=N[v]-1)continue;
+    const inside=at(x,y,z)>iso;
+    if(inside===(at(x+d[ax][0],y+d[ax][1],z+d[ax][2])>iso))continue;
+    const q=[[-1,-1],[0,-1],[0,0],[-1,0]].map(([i,j])=>{const c=p.slice();c[u]+=i;c[v]+=j;return cell[c[2]*nx*ny+c[1]*nx+c[0]];});
+    if(!inside)q.reverse();
+    idx.push(q[0],q[1],q[2],q[0],q[2],q[3]);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));g.setIndex(idx);g.computeVertexNormals();
+  return g;
+}
+function buildSkin(){
+  const {nx,ny,nz,data}=vol,thr=dmax*$('thr').value/100;
+  // снаружи = «воздух», связанный с краем объёма; всё остальное считаем головой
+  const out=new Uint8Array(data.length),st=[];
+  const push=i=>{if(!out[i]&&data[i]<=thr){out[i]=1;st.push(i);}};
+  for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++)if(!x||!y||!z||x==nx-1||y==ny-1||z==nz-1)push(z*nx*ny+y*nx+x);
+  while(st.length){const i=st.pop(),x=i%nx,y=(i/nx|0)%ny,z=i/(nx*ny)|0;
+    if(x>0)push(i-1);if(x<nx-1)push(i+1);if(y>0)push(i-nx);if(y<ny-1)push(i+nx);if(z>0)push(i-nx*ny);if(z<nz-1)push(i+nx*ny);}
+  vol.out=out;
+  const f=new Float32Array(data.length);
+  for(let i=0;i<f.length;i++)f[i]=out[i]?Math.min(data[i],thr):Math.max(data[i],thr*1.5+1);
+  // поля из одного слоя воздуха, чтобы поверхность замыкалась
+  const X=nx+2,Y=ny+2,Z=nz+2,p=new Float32Array(X*Y*Z);
+  for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)p.set(f.subarray(z*nx*ny+y*nx,z*nx*ny+y*nx+nx),(z+1)*X*Y+(y+1)*X+1);
+  const g=surface(p,X,Y,Z,thr,(x,y,z)=>toMM(x-1,y-1,z-1));
+  setMesh(skinGroup,g);
+  g.computeBoundingSphere(); const {center,radius}=g.boundingSphere;
+  controls.target.copy(center); cam3.position.set(center.x,center.y-radius*2.6,center.z); cam3.up.set(0,0,1); controls.update();
+  setTimeout(()=>{controls4.target.copy(center);cam4.position.set(center.x-radius*1.6,center.y-radius*2.2,center.z+radius*.8);controls4.update();});
+  say(`Готово: ${nx}×${ny}×${nz}. Если поверхность лица дырявая или в «шуме», подвигай порог.`);
+}
+
+/* ---------- 3D-просмотр и наложение ---------- */
+const scene=new THREE.Scene(),cam3=new THREE.PerspectiveCamera(35,1,1,4000);
+cam3.up.set(0,0,1);
+const ren=new THREE.WebGLRenderer({antialias:true});ren.setSize(500,450);$('view3d').appendChild(ren.domElement);
+const controls=new OrbitControls(cam3,ren.domElement);
+const overScene=new THREE.Scene(),overCam=new THREE.OrthographicCamera(0,640,480,0,-10000,10000);
+const overRen=new THREE.WebGLRenderer({canvas:$('over'),alpha:true,antialias:true});
+for(const s of [scene,overScene]){s.add(new THREE.HemisphereLight(0xffffff,0x333333,2.5));const l=new THREE.DirectionalLight(0xffffff,1);l.position.set(1,-1,1);s.add(l);}
+const skinGroup=[new THREE.Mesh(undefined,new THREE.MeshLambertMaterial({color:0xd9b8a0,side:THREE.DoubleSide})),
+                 new THREE.Mesh(undefined,new THREE.MeshLambertMaterial({color:0x7fd0ff,transparent:true,opacity:.3,depthWrite:false}))];
+const tumorGroup=[new THREE.Mesh(undefined,new THREE.MeshLambertMaterial({color:0xff2222,side:THREE.DoubleSide,transparent:true,opacity:.6,depthTest:false})),
+                  new THREE.Mesh(undefined,new THREE.MeshLambertMaterial({color:0xff2222,side:THREE.DoubleSide,depthTest:false}))];
+const front=new THREE.Mesh(undefined,new THREE.MeshBasicMaterial({colorWrite:false,transparent:true,side:THREE.DoubleSide}));
+front.renderOrder=-2;skinGroup[1].add(front);skinGroup[1].renderOrder=-1;skinGroup[1].material.side=THREE.DoubleSide;
+const model=new THREE.Group();model.matrixAutoUpdate=false;model.visible=false;overScene.add(model);
+scene.add(skinGroup[0],tumorGroup[0]);model.add(skinGroup[1],tumorGroup[1]);
+tumorGroup.forEach(m=>m.renderOrder=2);
+function setMesh(group,g){group.forEach(m=>{m.geometry=g||new THREE.BufferGeometry();m.visible=!!g;});}
+setMesh(skinGroup,null);setMesh(tumorGroup,null);
+const markers=new THREE.Group();scene.add(markers);
+function drawMarkers(){markers.clear();picks.forEach(p=>{const m=new THREE.Mesh(new THREE.SphereGeometry(2.5),new THREE.MeshBasicMaterial({color:0x00ff66}));m.position.copy(p);markers.add(m);});}
+function updatePrompt(){$('prompt').textContent=!vol?'Сначала загрузи МРТ.':picks.length<6?`Точка ${picks.length+1} из 6: кликни ${POINTS[picks.length][0]}.`:'Все точки на месте. Включай камеру.';}
+let down=null;
+ren.domElement.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);
+ren.domElement.addEventListener('pointerup',e=>{
+  if(!vol||!down||picks.length>=6||Math.hypot(e.clientX-down[0],e.clientY-down[1])>4)return;
+  const b=ren.domElement.getBoundingClientRect(),ray=new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX-b.left)/b.width*2-1,1-(e.clientY-b.top)/b.height*2),cam3);
+  const hit=ray.intersectObject(skinGroup[0])[0];
+  if(hit){picks.push(hit.point.clone());drawMarkers();updatePrompt();}
+});
+$('undo').onclick=()=>{resetMarker();ref=null;picks.pop();drawMarkers();updatePrompt();model.visible=false;pose=null;};
+
+/* ---------- подгонка: вращение + сдвиг + масштаб (метод Хорна) ---------- */
+function fit(src,dst){
+  const mean=a=>a.reduce((s,p)=>s.add(p),new THREE.Vector3()).divideScalar(a.length);
+  const ms=mean(src),md=mean(dst),S=[[0,0,0],[0,0,0],[0,0,0]];let ss=0;
+  src.forEach((p,i)=>{const a=p.clone().sub(ms).toArray(),b=dst[i].clone().sub(md).toArray();for(let r=0;r<3;r++){ss+=a[r]*a[r];for(let c=0;c<3;c++)S[r][c]+=a[r]*b[c];}});
+  const [[xx,xy,xz],[yx,yy,yz],[zx,zy,zz]]=S;
+  const A=[[xx+yy+zz,yz-zy,zx-xz,xy-yx],[yz-zy,xx-yy-zz,xy+yx,zx+xz],[zx-xz,xy+yx,-xx+yy-zz,yz+zy],[xy-yx,zx+xz,yz+zy,-xx-yy+zz]];
+  const V=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  for(let it=0;it<30;it++)for(let p=0;p<3;p++)for(let q=p+1;q<4;q++){
+    if(Math.abs(A[p][q])<1e-12)continue;
+    const th=.5*Math.atan2(2*A[p][q],A[q][q]-A[p][p]),c=Math.cos(th),s=Math.sin(th);
+    for(let k=0;k<4;k++){const a=A[k][p],b=A[k][q];A[k][p]=c*a-s*b;A[k][q]=s*a+c*b;const v=V[k][p],w=V[k][q];V[k][p]=c*v-s*w;V[k][q]=s*v+c*w;}
+    for(let k=0;k<4;k++){const a=A[p][k],b=A[q][k];A[p][k]=c*a-s*b;A[q][k]=s*a+c*b;}
+  }
+  let m=0;for(let i=1;i<4;i++)if(A[i][i]>A[m][m])m=i;
+  const q=new THREE.Quaternion(V[1][m],V[2][m],V[3][m],V[0][m]).normalize();
+  let num=0;src.forEach((p,i)=>num+=dst[i].clone().sub(md).dot(p.clone().sub(ms).applyQuaternion(q)));
+  const scale=num/ss,t=md.clone().sub(ms.clone().applyQuaternion(q).multiplyScalar(scale));
+  const rms=Math.sqrt(src.reduce((a,p,i)=>a+p.clone().applyQuaternion(q).multiplyScalar(scale).add(t).distanceToSquared(dst[i]),0)/src.length)/scale;
+  return {q,t,scale,rms};
+}
+
+/* ---------- камера ---------- */
+let ref=null,landmarker=null,hands=null,pose=null,lastTime=-1;
+const CAMERR={NotAllowedError:'доступ запрещён. Нажми на значок камеры или замка в адресной строке и разреши; проверь в настройках системы, что браузеру можно пользоваться камерой.',
+ NotFoundError:'камера не найдена.',NotReadableError:'камера занята другой программой (Zoom, Teams, WhatsApp). Закрой её.',SecurityError:'браузер блокирует камеру для этой страницы. Открой скачанный файл прямо в Chrome.'};
+$('recal').onclick=()=>{ref=null;pose=null;resetMarker();};
+$('flip').onclick=async()=>{
+  const v=$('video'),next=facing==='user'?'environment':'user';
+  $('flip').disabled=true;
+  try{
+    if(v.srcObject){
+      v.srcObject.getTracks().forEach(t=>t.stop()); // iPhone не отдаёт вторую камеру, пока занята первая
+      try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:next},width:{ideal:1280},height:{ideal:720}}});}
+      catch(e){v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}}});throw e;}
+      await v.play();
+    }
+    facing=next;$('stage').classList.toggle('rear',facing==='environment');applyZoom();resetMarker();
+    model.visible=false;pose=null;ref=null;lastTime=-1;
+    $('fit').textContent=facing==='user'?'Фронтальная камера.':'Основная камера. Наведи на лицо анфас: калибрую.';
+  }catch(e){$('fit').textContent='Не смог переключить камеру: '+e.message;}
+  finally{$('flip').disabled=false;}
+};
+// кадр основной камеры и при повороте телефона меняет размер
+$('video').addEventListener('resize',()=>{
+  const v=$('video');if(!v.videoWidth)return;
+  overRen.setSize(v.videoWidth,v.videoHeight,false);Object.assign(overCam,{right:v.videoWidth,top:v.videoHeight});overCam.updateProjectionMatrix();
+  $('screen').style.setProperty('--ar',v.videoWidth/v.videoHeight);ref=null;pose=null;resetMarker();
+});
+$('cam').onclick=async()=>{
+  const info=t=>$('fit').textContent=t,v=$('video');
+  $('cam').disabled=true;let step='камера';
+  try{
+    info('Прошу доступ к камере…');
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('здесь камера недоступна. Скачай файл и открой его в Chrome.');
+    if(!v.srcObject)v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}}});
+    await v.play();
+    overRen.setSize(v.videoWidth,v.videoHeight,false);
+    Object.assign(overCam,{right:v.videoWidth,top:v.videoHeight});overCam.updateProjectionMatrix();
+    step='загрузка распознавания из интернета';info('Камера есть. Загружаю распознавание лица и рук…');
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FaceLandmarker,HandLandmarker,FilesetResolver}=await import(base+'/vision_bundle.mjs');
+    const wasm=await FilesetResolver.forVisionTasks(base+'/wasm');
+    const model=(n)=>({baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/${n}/${n}/float16/1/${n}.task`},runningMode:'VIDEO'});
+    landmarker=await FaceLandmarker.createFromOptions(wasm,{...model('face_landmarker'),numFaces:1,outputFacialTransformationMatrixes:true});
+    hands=await HandLandmarker.createFromOptions(wasm,{...model('hand_landmarker'),numHands:1});
+    info('');
+  }catch(e){
+    $('cam').disabled=false;
+    info(`Не получилось (${step}): ${CAMERR[e.name]||''} [${e.name}: ${e.message}]`);
+  }
+};
+function trackFace(){
+  const v=$('video');
+  if(!landmarker||v.readyState<2||v.currentTime===lastTime)return;
+  lastTime=v.currentTime;
+  const hand=$('ctl').value==='pinch'?hands?.detectForVideo(v,performance.now()).landmarks[0]:null;
+  handSeen=!!hand;wandMatrix=null;
+  if(hand)handStep(hand,v.videoWidth,v.videoHeight);else{grab=null;pinched=false;}
+  if($('track').value!=='face')return markerStep(v);
+  const res=landmarker.detectForVideo(v,performance.now()),lm=res.faceLandmarks[0];
+  if(!lm&&pose&&(pinched||tipPos)){wandStep(v);return;} // рука или указка закрыла лицо
+  if(!lm||picks.length<6){model.visible=false;pose=null;if(picks.length<6)ref=null;$('fit').textContent=picks.length<6?'Сначала поставь 6 точек.':'Лицо не видно.';return;}
+  const W=v.videoWidth,H=v.videoHeight;
+  const dst=POINTS.map(([,i])=>new THREE.Vector3(lm[i].x*W,H-lm[i].y*H,-lm[i].z*W));
+  // Поворот берём из 3D-позы MediaPipe (вся сетка лица), положение из 2D-точек вокруг глаз.
+  // Шумная глубина отдельных точек в слежении не участвует.
+  const mtx=res.facialTransformationMatrixes?.[0];if(!mtx)return;
+  const q=new THREE.Quaternion(),tr=new THREE.Vector3();
+  new THREE.Matrix4().fromArray(mtx.data).decompose(tr,q,new THREE.Vector3());
+  const ids=POINTS.slice(0,5).map(p=>p[1]);
+  const anchor=new THREE.Vector3(ids.reduce((s,i)=>s+lm[i].x,0)/5*W,H-ids.reduce((s,i)=>s+lm[i].y,0)/5*H,0);
+  if(!ref){
+    const wide=Math.hypot((lm[263].x-lm[33].x)*W,(lm[263].y-lm[33].y)*H);
+    const off=Math.abs((lm[4].x-(lm[33].x+lm[263].x)/2)*W)/wide;
+    const turned=new THREE.Vector3(0,0,1).applyQuaternion(q).angleTo(new THREE.Vector3(0,0,1))*180/Math.PI;
+    if(off>.12||turned>15){model.visible=false;$('fit').textContent='Посмотри прямо в камеру: калибрую.';return;}
+    const c=fit(picks,dst);
+    ref={q:c.q,qInv:q.clone().invert(),scale:c.scale,depth:Math.abs(tr.z),
+      centre:picks.slice(0,5).reduce((s,p)=>s.add(p),new THREE.Vector3()).divideScalar(5),rms:c.rms};
+  }
+  const rot=q.clone().multiply(ref.qInv).multiply(ref.q);
+  const scale=ref.scale*ref.depth/Math.max(1e-6,Math.abs(tr.z));
+  const shift=anchor.clone().sub(ref.centre.clone().applyQuaternion(rot).multiplyScalar(scale));
+  const f={q:rot,t:shift,scale},a=1-$('smooth').value/100;
+  if(!pose)pose=f;else{pose.q.slerp(f.q,a);pose.t.lerp(f.t,a);pose.scale+=(f.scale-pose.scale)*a;}
+  const s=pose.scale*$('ds').value/100;
+  // масштабируем вокруг центра лица, чтобы ползунок не уводил модель
+  const centre=picks.reduce((c,p)=>c.add(p),new THREE.Vector3()).divideScalar(6).applyQuaternion(pose.q);
+  const t=pose.t.clone().addScaledVector(centre,pose.scale-s);
+  t.x+=(facing==='user'?-1:1)*+$('dx').value; t.y-=+$('dy').value; // картинка зеркальная по X
+  model.matrix.compose(t,pose.q,new THREE.Vector3(s,s,s));model.visible=true;
+  wandStep(v);
+  $('fit').textContent=`Расхождение по 6 точкам при калибровке: ${ref.rms.toFixed(1)} мм (это НЕ точность внутри черепа)`;
+}
+/* ---------- цифровой зум ---------- */
+let zoom=1,panX=0,panY=0;
+function applyZoom(){
+  const c=$('clip'),mx=(zoom-1)*c.clientWidth/2,my=(zoom-1)*c.clientHeight/2;
+  panX=Math.max(-mx,Math.min(mx,panX));panY=Math.max(-my,Math.min(my,panY));
+  $('stage').style.transform=`translate(${panX}px,${panY}px) scale(${zoom}) scaleX(${facing==='user'?-1:1})`;
+  $('zoom').value=zoom;$('zn').textContent='×'+zoom.toFixed(1);
+}
+const setZoom=(z,x=0,y=0)=>{const n=Math.max(1,Math.min(5,z)),r=n/zoom;panX=x-(x-panX)*r;panY=y-(y-panY)*r;zoom=n;applyZoom();};
+applyZoom();
+$('zoom').oninput=()=>setZoom(+$('zoom').value);
+const fingers=new Map();
+const rel=e=>{const b=$('clip').getBoundingClientRect();return [e.clientX-b.left-b.width/2,e.clientY-b.top-b.height/2];};
+$('clip').addEventListener('wheel',e=>{e.preventDefault();setZoom(zoom*Math.exp(-e.deltaY/500),...rel(e));},{passive:false});
+$('clip').addEventListener('pointerdown',e=>{if(!picking){fingers.set(e.pointerId,rel(e));$('clip').setPointerCapture(e.pointerId);}});
+$('clip').addEventListener('pointermove',e=>{
+  if(!fingers.has(e.pointerId))return;
+  const before=[...fingers.values()].map(p=>p.slice()),old=fingers.get(e.pointerId),now=rel(e);fingers.set(e.pointerId,now);
+  const after=[...fingers.values()];
+  if(after.length===1){panX+=now[0]-old[0];panY+=now[1]-old[1];applyZoom();}
+  else if(after.length===2){
+    const d=a=>Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]),m=a=>[(a[0][0]+a[1][0])/2,(a[0][1]+a[1][1])/2];
+    panX+=m(after)[0]-m(before)[0];panY+=m(after)[1]-m(before)[1];setZoom(zoom*d(after)/Math.max(1,d(before)),...m(after));
+  }
+});
+for(const t of ['pointerup','pointercancel'])$('clip').addEventListener(t,e=>fingers.delete(e.pointerId));
+
+/* ---------- слежение по маркеру (куб или плоский квадрат) ---------- */
+/* PnP: поза (q,t), при которой точки P проецируются в пиксели U. Камера в начале координат, смотрит в -Z, Y вверх */
+function project(p,q,t,f,cx,cy){const v=p.clone().applyQuaternion(q).add(t);const z=Math.max(1,-v.z);return [cx+f*v.x/z,cy+f*v.y/z];}
+function solvePnP(P,U,q,t,f,cx,cy,views){
+  q=q.clone();t=t.clone();
+  // views: несколько ракурсов при одном неизвестном положении головы относительно маркера
+  const resid=(q,t)=>{const r=[];for(const w of views??[null]){
+    const Q=w?w.m.q.clone().multiply(q):q,T=w?t.clone().applyQuaternion(w.m.q).add(w.m.t):t,to=w?w.U:U;
+    P.forEach((p,i)=>{const u=project(p,Q,T,f,cx,cy);r.push(u[0]-to[i][0],u[1]-to[i][1]);});}return r;};
+  // поворачиваем вокруг центра точек: так параметры меньше мешают друг другу
+  const c=P.reduce((s,p)=>s.add(p),new THREE.Vector3()).divideScalar(P.length);
+  const step=(q,t,d)=>{
+    const dq=new THREE.Quaternion(),a=new THREE.Vector3(d[0],d[1],d[2]),ang=a.length();if(ang)dq.setFromAxisAngle(a.divideScalar(ang),ang);
+    const at=c.clone().applyQuaternion(q).add(t),nq=dq.multiply(q).normalize();
+    return [nq,at.add(new THREE.Vector3(d[3],d[4],d[5])).sub(c.clone().applyQuaternion(nq))];
+  };
+  const cost=r=>r.reduce((s,v)=>s+v*v,0);
+  let r=resid(q,t),best=cost(r),mu=1e-3;
+  for(let it=0;it<40&&mu<1e7;it++){
+    const J=[0,1,2,3,4,5].map(k=>{const e=k<3?1e-5:1e-3,d=[0,0,0,0,0,0];d[k]=e;const [a,b]=step(q,t,d);return resid(a,b).map((v,i)=>(v-r[i])/e);});
+    const A=J.map(a=>J.map(b=>a.reduce((s,v,i)=>s+v*b[i],0))),g=J.map(a=>-a.reduce((s,v,i)=>s+v*r[i],0));
+    for(let i=0;i<6;i++)A[i][i]*=1+mu;
+    const M=A.map((row,i)=>[...row,g[i]]);
+    for(let i=0;i<6;i++){
+      let m=i;for(let k=i+1;k<6;k++)if(Math.abs(M[k][i])>Math.abs(M[m][i]))m=k;[M[i],M[m]]=[M[m],M[i]];
+      if(!M[i][i])M[i][i]=1e-12;
+      for(let k=i+1;k<6;k++){const s=M[k][i]/M[i][i];for(let j=i;j<7;j++)M[k][j]-=s*M[i][j];}
+    }
+    const d=[0,0,0,0,0,0];for(let i=5;i>=0;i--){let s=M[i][6];for(let j=i+1;j<6;j++)s-=M[i][j]*d[j];d[i]=s/M[i][i];}
+    const [nq,nt]=step(q,t,d),nr=resid(nq,nt),n=cost(nr);
+    if(n<best){const done=best-n<1e-8;q=nq;t=nt;r=nr;best=n;mu/=3;if(done)break;}else mu*=10;
+  }
+  return {q,t,err:Math.sqrt(best/P.length/(views?.length??1))};
+}
+/* грани куба в порядке развёртки: центр грани, «вправо» и «вверх» узора */
+const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+const CUBE={0:[V(0,0,30),V(1,0,0),V(0,1,0)],1:[V(0,30,0),V(1,0,0),V(0,0,-1)],2:[V(30,0,0),V(0,0,-1),V(0,1,0)],
+            3:[V(0,-30,0),V(1,0,0),V(0,0,1)],4:[V(-30,0,0),V(0,0,1),V(0,1,0)]};
+function corners(mode,id){
+  const [c,r,u]=mode==='cube'?CUBE[id]:[V(0,0,0),V(1,0,0),V(0,1,0)];
+  // принтер мог ужать лист: всё масштабируем по измеренному квадрату
+  const k=(+$('msize').value||48)/48,h=(mode==='cube'?24:[25,20,30][id])*k;
+  return [[-1,1],[1,1],[1,-1],[-1,-1]].map(([a,b])=>c.clone().multiplyScalar(k).addScaledVector(r,a*h).addScaledVector(u,b*h));
+}
+const full=document.createElement('canvas'),fctx=full.getContext('2d',{willReadFrequently:true});
+let detector=null;
+/* js-aruco2 даёт углы с точностью до пикселя, отсюда дрожь: уточняем по перепаду яркости вдоль сторон */
+function refine(c,img){
+  const {width:W,height:H,data}=img;
+  const lum=(x,y)=>{const x0=Math.floor(x),y0=Math.floor(y);if(x0<0||y0<0||x0>=W-1||y0>=H-1)return null;
+    const a=x-x0,b=y-y0,g=(i,j)=>data[((y0+j)*W+x0+i)*4+1];return (g(0,0)*(1-a)+g(1,0)*a)*(1-b)+(g(0,1)*(1-a)+g(1,1)*a)*b;};
+  const lines=c.map((p,i)=>{const q=c[(i+1)%4],dx=q.x-p.x,dy=q.y-p.y,len=Math.hypot(dx,dy),nx=-dy/len,ny=dx/len,pts=[];
+    const R=Math.max(2,Math.min(4,len/16));
+    for(let s=.12;s<.89;s+=.04){const bx=p.x+dx*s,by=p.y+dy*s,g=[];
+      for(let o=-R;o<=R;o+=.5){const a=lum(bx+nx*(o-.75),by+ny*(o-.75)),z=lum(bx+nx*(o+.75),by+ny*(o+.75));g.push(a===null||z===null?0:Math.abs(z-a));}
+      let m=0;for(let k=1;k<g.length;k++)if(g[k]>g[m])m=k;
+      if(g[m]<20||m===0||m===g.length-1)continue;
+      const den=g[m-1]-2*g[m]+g[m+1],off=-R+.5*(m+(den?.5*(g[m-1]-g[m+1])/den:0));
+      pts.push([bx+nx*off,by+ny*off]);}
+    if(pts.length<6)return null;
+    const mx=pts.reduce((s,p)=>s+p[0],0)/pts.length,my=pts.reduce((s,p)=>s+p[1],0)/pts.length;let xx=0,xy=0,yy=0;
+    for(const [x,y] of pts){xx+=(x-mx)**2;xy+=(x-mx)*(y-my);yy+=(y-my)**2;}
+    const t=.5*Math.atan2(2*xy,xx-yy);return [mx,my,Math.cos(t),Math.sin(t)];});
+  return c.map((p,i)=>{const a=lines[(i+3)%4],b=lines[i];if(!a||!b)return p;
+    const den=a[2]*b[3]-a[3]*b[2];if(Math.abs(den)<.1)return p;
+    const s=((b[0]-a[0])*b[3]-(b[1]-a[1])*b[2])/den,x=a[0]+a[2]*s,y=a[1]+a[3]*s;
+    return Math.hypot(x-p.x,y-p.y)<4?{x,y}:p;});
+}
+function detectMarkers(v,mode){
+  detector??=new window.AR.Detector({dictionaryName:'ARUCO_MIP_36h12',maxHammingDistance:4});
+  full.width=v.videoWidth;full.height=v.videoHeight;fctx.drawImage(v,0,0);
+  const ok=mode==='cube'?[0,1,2,3,4]:[0,1,2],seen=new Map();
+  const img=fctx.getImageData(0,0,full.width,full.height);
+  for(const m of detector.detect(img))if(ok.includes(m.id))seen.set(m.id,refine(m.corners,img).map(p=>[p.x+.5,full.height-p.y-.5]));
+  if(mode==='flat'&&seen.size>1){const k=seen.keys().next().value;return new Map([[k,seen.get(k)]]);}
+  return seen;
+}
+function markerPose(seen,mode,f,cx,cy,prev){
+  const P=[],U=[];for(const [id,c] of seen){P.push(...corners(mode,id));U.push(...c);}
+  let best=prev?solvePnP(P,U,prev.q,prev.t,f,cx,cy):null;
+  if(best&&best.err<1.2)return best;
+  // несколько стартов: каждая видимая грань лицом к камере в четырёх поворотах
+  for(const [id,c] of seen){
+    const k=corners(mode,id),right=k[1].clone().sub(k[0]).normalize(),up=k[0].clone().sub(k[3]).normalize(),n=right.clone().cross(up);
+    const face=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right,up,n)).invert();
+    const side=(Math.hypot(c[1][0]-c[0][0],c[1][1]-c[0][1])+Math.hypot(c[2][0]-c[1][0],c[2][1]-c[1][1]))/2;
+    const depth=f*k[0].distanceTo(k[1])/Math.max(4,side),mx=c.reduce((s,p)=>s+p[0],0)/4,my=c.reduce((s,p)=>s+p[1],0)/4;
+    const at=V((mx-cx)*depth/f,(my-cy)*depth/f,-depth),mid=k.reduce((s,p)=>s.add(p),V(0,0,0)).divideScalar(4);
+    for(const [tx,ty] of [[0,0],[.6,0],[-.6,0],[0,.6],[0,-.6]])for(let turn=0;turn<4;turn++){
+      const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(tx,ty,0))
+        .multiply(new THREE.Quaternion().setFromAxisAngle(V(0,0,1),turn*Math.PI/2)).multiply(face);
+      const s=solvePnP(P,U,q,at.clone().sub(mid.clone().applyQuaternion(q)),f,cx,cy);
+      if(!best||s.err<best.err)best=s;
+      if(best.err<.8)return best;
+    }
+  }
+  return best;
+}
+const persCam=new THREE.PerspectiveCamera(50,1,10,20000);
+let link=null,binding=null,camPose=null,lastSeen=0;
+const fk={user:1,environment:1};
+try{Object.assign(fk,JSON.parse(localStorage.getItem('mriar-fk')||'{}'));const s=localStorage.getItem('mriar-msize');if(s)$('msize').value=s;}catch{}
+const focal=(W,H)=>Math.max(W,H)/2/Math.tan(65*Math.PI/360)*fk[facing]; // типичный угол камеры, уточняется калибровкой
+let calib=null;
+function calibStep(seen,W,H){
+  if(seen.size<2){$('calibInfo').textContent=`Нужно 2–3 грани в кадре (${calib.length}/40)`;return;}
+  if(performance.now()-(calib.at??0)<200)return;calib.at=performance.now();
+  calib.push(seen);$('calibInfo').textContent=`Медленно води камерой вокруг куба, поближе: ${calib.length}/40`;
+  if(calib.length<40)return;
+  const base=Math.max(W,H)/2/Math.tan(65*Math.PI/360),frames=calib;calib=null;
+  const starts=frames.map(s=>markerPose(s,'cube',base*fk[facing],W/2,H/2,null));
+  const cost=k=>{const e=frames.map((s,i)=>{const P=[],U=[];for(const [id,c] of s){P.push(...corners('cube',id));U.push(...c);}
+      const t=starts[i].t.clone();t.z*=k/fk[facing];return solvePnP(P,U,starts[i].q,t,base*k,W/2,H/2).err;}).sort((a,b)=>a-b);
+    return e.slice(0,32).reduce((s,x)=>s+x*x,0)/32;};
+  let best=1,bc=cost(1);const ends=[];
+  for(let k=.7;k<=1.501;k+=.05){const c=cost(k);if(k<.71||k>1.49)ends.push(c);if(c<bc){bc=c;best=k;}}
+  for(const d of [-.025,.025,-.0125,.0125]){const c=cost(best+d);if(c<bc){bc=c;best+=d;}}
+  if(best<.72||best>1.48||Math.max(...ends)<bc*1.15){$('calibInfo').textContent='Не вышло: поднеси камеру ближе к кубу и поворачивай сильнее.';return;}
+  fk[facing]=best;fk['ok_'+facing]=1;try{localStorage.setItem('mriar-fk',JSON.stringify(fk));}catch{}
+  resetMarker();$('calibInfo').textContent=`Готово (угол камеры ${Math.round(2*Math.atan(Math.tan(65*Math.PI/360)/best)*180/Math.PI)}°). Теперь привяжи маркер.`;
+}
+$('calib').onclick=()=>{if($('track').value!=='cube')return $('calibInfo').textContent='Калибровка работает только с кубом.';calib=[];$('calibInfo').textContent='Покажи камере 3 грани.';};
+$('msize').onchange=()=>{try{localStorage.setItem('mriar-msize',$('msize').value);}catch{}resetMarker();};
+let mTick=0,drift=0,markerWM=null,raw=null,vel=null;
+const resetMarker=()=>{drift=0;link=null;binding=null;camPose=null;model.visible=false;};
+$('track').onchange=()=>{const m=$('track').value;$('markRow').hidden=m==='face';resetMarker();ref=null;pose=null;$('fit').textContent='';};
+$('bind').onclick=()=>{
+  if(picks.length<6)return $('fit').textContent='Сначала поставь на МРТ 6 точек.';
+  if(!landmarker)return $('fit').textContent='Сначала включи камеру.';
+  if($('track').value==='cube'&&!fk['ok_'+facing]&&fk[facing]===1)return $('fit').textContent='Сначала нажми «Калибровать камеру»: без этого наложение уезжает на сантиметры.';
+  resetMarker();binding={views:[],frames:[]};$('bindDone').hidden=true;$('fit').textContent='Ракурс 1 из 3: смотри лицу анфас.';
+};
+$('bindDone').onclick=()=>{if(binding?.views.length)finishBind();};
+const ASK=['смотри лицу анфас','сдвинь камеру вбок, градусов на 30','теперь на другую сторону от лица'];
+function bindStep(v,seen,m,f,cx,cy){
+  const W=v.videoWidth,H=v.videoHeight,n=binding.views.length;
+  const say=t=>$('fit').textContent=`Ракурс ${n+1} из 3: ${t}`;
+  const lm=landmarker.detectForVideo(v,performance.now()).faceLandmarks[0];
+  if(!lm){binding.frames=[];return say('лицо не видно, нужны и лицо, и куб.');}
+  const at=i=>[lm[i].x*W,H-lm[i].y*H];
+  // расстояние по расстоянию между наружными углами глаз
+  const eyes=Math.hypot((lm[33].x-lm[263].x)*W,(lm[33].y-lm[263].y)*H,(lm[33].z-lm[263].z)*W);
+  const cm=Math.round(f*picks[0].distanceTo(picks[3])/eyes/10);
+  if(cm<25||cm>60){binding.frames=[];return say(`${cm<25?'дальше':'ближе'}, сейчас около ${cm} см (нужно 30–50).`);}
+  const prev=binding.views.map(x=>x.m.q.angleTo(m.q)*180/Math.PI);
+  if((n===1&&prev[0]<18)||(n===2&&(prev[0]<18||prev[1]<30))){binding.frames=[];return say(`${ASK[n]} (сейчас ${Math.round(prev[0])}°).`);}
+  const last=binding.frames.at(-1);
+  if(last&&(last.m.q.angleTo(m.q)>.05||last.m.t.distanceTo(m.t)>12))binding.frames=[];
+  binding.frames.push({U:POINTS.map(([,i])=>at(i)),z:POINTS.map(([,i])=>-lm[i].z*W),m});
+  say(`замри, снимаю ${binding.frames.length}/12 · ${cm} см`);
+  if(binding.frames.length<12)return;
+  const med=a=>a.sort((x,y)=>x-y)[a.length>>1],fr=binding.frames;
+  binding.views.push({U:POINTS.map((_,i)=>[0,1].map(k=>med(fr.map(x=>x.U[i][k])))),z:POINTS.map((_,i)=>med(fr.map(x=>x.z[i]))),m:fr[fr.length>>1].m,f,cx,cy});
+  binding.frames=[];$('bindDone').hidden=false;
+  if(binding.views.length<3)$('fit').textContent=`Ракурс ${n+2} из 3: ${ASK[n+1]}.`;else finishBind();
+}
+function finishBind(){
+  const views=binding.views;binding=null;$('bindDone').hidden=true;
+  // старт по первому (анфас) ракурсу, затем общее решение по всем
+  const {U,z,m,f,cx,cy}=views[0];
+  const w=fit(picks,U.map((p,i)=>V(p[0],p[1],z[i]))),c=picks.reduce((s,p)=>s.add(p),V(0,0,0)).divideScalar(6);
+  const at=c.clone().applyQuaternion(w.q).multiplyScalar(w.scale).add(w.t),depth=f/w.scale;
+  const start=V((at.x-cx)/w.scale,(at.y-cy)/w.scale,-depth).sub(c.clone().applyQuaternion(w.q));
+  const one=solvePnP(picks,U,w.q,start,f,cx,cy),inv=m.q.clone().invert();
+  const s=solvePnP(picks,null,inv.clone().multiply(one.q),one.t.clone().sub(m.t).applyQuaternion(inv),f,cx,cy,views);
+  const dist=-c.clone().applyQuaternion(one.q).add(one.t).z;
+  link={q:s.q,t:s.t,mm:s.err*dist/f,views:views.length};camPose=null;
+}
+function markerStep(v){
+  const mode=$('track').value,W=v.videoWidth,H=v.videoHeight,f=focal(W,H),cx=W/2,cy=H/2;
+  persCam.fov=2*Math.atan(cy/f)*180/Math.PI;persCam.aspect=W/H;persCam.updateProjectionMatrix();
+  if(!window.AR){$('fit').textContent='Не загрузилась библиотека маркеров: проверь интернет.';return;}
+  const seen=detectMarkers(v,mode);
+  if(!seen.size){
+    if(performance.now()-lastSeen>600){model.visible=false;camPose=null;$('fit').textContent='Маркер не виден.';}
+    return;
+  }
+  if(calib){calibStep(seen,W,H);return;}
+  if(mode==='cube'&&seen.size<2){
+    lastSeen=performance.now();
+    $('fit').textContent=link?'Видна одна грань куба: держу последнее положение. Покажи камере 2–3 грани.':'Видна одна грань: поверни куб или камеру, чтобы было видно 2–3.';
+    if(model.visible&&markerWM)wandStep(v,markerWM);
+    return;
+  }
+  const m=markerPose(seen,mode,f,cx,cy,camPose);
+  if(!m||m.err>6){$('fit').textContent='Маркер виден, но геометрия не сходится: ровно ли он наклеен и тот ли режим?';return;}
+  lastSeen=performance.now();
+  // дрожь гасим сильно, настоящее движение пропускаем быстро
+  if(camPose){
+    // дрожь меняет направление и в среднем гасится, настоящее движение идёт в одну сторону
+    const s=$('smooth').value/100,dq=m.q.clone().multiply(raw.q.clone().invert()),sign=dq.w<0?-1:1;
+    vel.t.lerp(m.t.clone().sub(raw.t),.3);vel.r.lerp(V(dq.x,dq.y,dq.z).multiplyScalar(2*sign),.3);
+    const speed=vel.t.length()+vel.r.length()*120,a=Math.min(1,.03+.2*(1-s)+Math.max(0,speed-.5)/(2+8*s));
+    camPose={q:camPose.q.slerp(m.q,a),t:camPose.t.lerp(m.t,a)};
+  }else{camPose={q:m.q.clone(),t:m.t.clone()};vel={t:V(0,0,0),r:V(0,0,0)};}
+  raw={q:m.q.clone(),t:m.t.clone()};
+  if(binding){bindStep(v,seen,m,f,cx,cy);return;}
+  if(!link){$('fit').textContent=mode==='cube'&&!fk['ok_'+facing]&&fk[facing]===1?`Маркер виден (граней: ${seen.size}). Сначала нажми «Калибровать камеру», потом «Привязать».`:`Маркер виден (граней: ${seen.size}). Нажми «Привязать маркер».`;return;}
+  const q=camPose.q.clone().multiply(link.q),t=link.t.clone().applyQuaternion(camPose.q).add(camPose.t);
+  const centre=picks.reduce((s,p)=>s.add(p),V(0,0,0)).divideScalar(6),head=centre.clone().applyQuaternion(q).add(t),mmPx=-head.z/f;
+  const shown=t.clone();shown.x+=(facing==='user'?-1:1)*+$('dx').value*mmPx;shown.y-=+$('dy').value*mmPx;
+  const k=$('ds').value/100;shown.addScaledVector(centre.clone().applyQuaternion(q),1-k);
+  model.matrix.compose(shown,q,V(k,k,k));model.visible=true;
+  if(landmarker&&++mTick%10===0){
+    const lm=landmarker.detectForVideo(v,performance.now()+1).faceLandmarks[0];
+    if(lm){const d=POINTS.map(([,i],n)=>{const u=project(picks[n],q,t,f,cx,cy);return Math.hypot(u[0]-lm[i].x*W,u[1]-(H-lm[i].y*H));}).sort((a,b)=>a-b);drift=(d[2]+d[3])/2*mmPx;}
+    else drift=0;
+  }
+  // указка работает в пикселях кадра
+  const px=V(cx+f*head.x/-head.z,cy+f*head.y/-head.z,0),scale=1/mmPx;
+  wandStep(v,markerWM=new THREE.Matrix4().compose(px.sub(centre.clone().applyQuaternion(q).multiplyScalar(scale)),q,V(scale,scale,scale)));
+  $('fit').textContent=`Маркер: граней ${seen.size}, невязка ${m.err.toFixed(1)} px. Привязка по точкам (видов ${link.views}): ${link.mm.toFixed(1)} мм (это НЕ точность внутри черепа)`;
+  if(drift>20)$('fit').textContent=`⚠ Наложение расходится с лицом на ${Math.round(drift/10)} см: голова сдвинулась относительно маркера. Закрепи и привяжи заново.`;
+}
+
+const ren4=new THREE.WebGLRenderer({antialias:true}),cam4=new THREE.PerspectiveCamera(35,1,1,4000);
+cam4.up.set(0,0,1);ren4.setSize(500,500,false);$('cell3d').appendChild(ren4.domElement);
+const controls4=new OrbitControls(cam4,ren4.domElement);
+let seen4=false,frame=0;
+new IntersectionObserver(e=>seen4=e[0].isIntersecting).observe($('cell3d'));
+/* контуры: каждый слой отдельно в маску, потом рисуем только перепады */
+const flatScene=new THREE.Scene(),flat=new THREE.Group();flat.matrixAutoUpdate=false;flatScene.add(flat);
+const rt=new THREE.WebGLRenderTarget(4,4),quadCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+const edgeMat=new THREE.ShaderMaterial({transparent:true,depthTest:false,depthWrite:false,
+  uniforms:{map:{value:rt.texture},px:{value:new THREE.Vector2()},color:{value:new THREE.Color()},fill:{value:0}},
+  vertexShader:'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader:`uniform sampler2D map;uniform vec2 px;uniform vec3 color;uniform float fill;varying vec2 u;
+  void main(){vec4 a=texture2D(map,u+vec2(px.x,0.)),b=texture2D(map,u-vec2(px.x,0.)),c=texture2D(map,u+vec2(0.,px.y)),d=texture2D(map,u-vec2(0.,px.y));
+    float e=smoothstep(.18,.5,max(length(a-b),length(c-d)));gl_FragColor=vec4(color,max(e,texture2D(map,u).a*fill));}`});
+const quadScene=new THREE.Scene();quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),edgeMat));
+const flatLayer=(src,mat,color,fill)=>{const m=new THREE.Mesh(undefined,mat);flat.add(m);return {m,src,color,fill};};
+let flatLayers=null;
+/* окно: квадрат перпендикулярно взгляду, цвет берём из объёма по мировым координатам */
+let volTex=null,volKey='';
+function buildVolTex(){
+  const key=[vol.nx,vol.ny,vol.nz,wl.c,wl.w,$('mix')?.value,!!sec?.data,$('checker').checked,!!vol.out,$('thr').value,tumor?tumorStamp:0].join();
+  if(volTex&&key===volKey&&volTex.userData.vol===vol)return;
+  volTex?.dispose();volKey=key;
+  const s=Math.max(1,Math.ceil(Math.max(vol.nx,vol.ny,vol.nz)/256)),nx=Math.floor(vol.nx/s),ny=Math.floor(vol.ny/s),nz=Math.floor(vol.nz/s);
+  const d=new Uint8Array(nx*ny*nz*4); // серое, опухоль, снаружи головы
+  for(let z=0,n=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++,n+=4){const i=z*s*vol.nx*vol.ny+y*s*vol.nx+x*s;d[n]=shade(i);d[n+1]=tumor&&tumor[i]?255:0;d[n+2]=vol.out?.[i]?255:0;d[n+3]=255;}
+  volTex=new THREE.Data3DTexture(d,nx,ny,nz);volTex.minFilter=volTex.magFilter=THREE.LinearFilter;volTex.unpackAlignment=1;volTex.needsUpdate=true;volTex.userData.vol=vol;
+  cutMat.uniforms.vol.value=volTex;
+}
+let tumorStamp=0;
+const cutMat=new THREE.ShaderMaterial({side:THREE.DoubleSide,
+  uniforms:{vol:{value:null},toTex:{value:new THREE.Matrix4()}},
+  vertexShader:'varying vec3 w;void main(){vec4 p=modelMatrix*vec4(position,1.);w=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}',
+  fragmentShader:`precision highp sampler3D;uniform sampler3D vol;uniform mat4 toTex;varying vec3 w;
+  void main(){vec3 t=(toTex*vec4(w,1.)).xyz;if(any(lessThan(t,vec3(0.)))||any(greaterThan(t,vec3(1.))))discard;
+    vec3 v=texture(vol,t).rgb;if(v.b>.5)discard;gl_FragColor=vec4(mix(vec3(v.r),vec3(1.,.25,.2),v.g*.55),1.);}`});
+const cutQuad=new THREE.Mesh(new THREE.PlaneGeometry(1,1),cutMat);cutQuad.visible=false;cutQuad.frustumCulled=false;cutQuad.renderOrder=-5;overScene.add(cutQuad);
+const clip=new THREE.Plane(new THREE.Vector3(0,0,-1),0);
+function updateCut(){
+  const on=$('winOn').checked&&model.visible&&!!vol;
+  cutQuad.visible=on;overRen.localClippingEnabled=true;
+  for(const m of [skinGroup[1],front,tumorGroup[1],boneGroup[1]])if(!!m.material.clippingPlanes!==on){m.material.clippingPlanes=on?[clip]:null;m.material.needsUpdate=true;}
+  if(flatLayers)for(const l of flatLayers)if(!!l.m.material.clippingPlanes!==on){l.m.material.clippingPlanes=on?[clip]:null;l.m.material.needsUpdate=true;}
+  if($('winOn').checked)planes.forEach(m=>m.visible=false);
+  if(!on)return;
+  buildVolTex();
+  // голова в координатах сцены: центр и размер по объёму МРТ
+  const centre=toMM(vol.nx/2,vol.ny/2,vol.nz/2).applyMatrix4(model.matrix),sc=model.matrix.getMaxScaleOnAxis();
+  const half=Math.max(vol.a.length()*vol.nx,vol.b.length()*vol.ny,vol.c.length()*vol.nz)/2*sc;
+  const pct=+$('depth').value/100,z=centre.z+half*.8*(1-2*pct);
+  clip.constant=z;
+  cutQuad.position.set(centre.x,centre.y,z);cutQuad.scale.setScalar(half*3.6);
+  const vox=new THREE.Matrix4().makeBasis(vol.a,vol.b,vol.c).setPosition(vol.o),norm=new THREE.Matrix4().makeScale(1/vol.nx,1/vol.ny,1/vol.nz);
+  norm.setPosition(.5/vol.nx,.5/vol.ny,.5/vol.nz);
+  cutMat.uniforms.toTex.value.copy(norm).multiply(vox.invert()).multiply(model.matrix.clone().invert());
+  $('depthInfo').textContent=`${Math.round((half*.8*2*pct)/sc)} мм`;
+}
+$('winOn').onchange=()=>{volKey='';if(!$('winOn').checked&&vol)drawPlane();};
+function renderOverlay(){
+  updateCut();
+  const cam=$('track').value==='face'?overCam:persCam;
+  const layers=[[skinGroup[1],'laySkin'],[tumorGroup[1],'layTumor'],[boneGroup[1],'layBone']];
+  const on=layers.map(([mesh,id])=>$(id).checked&&!!mesh.geometry.attributes.position);
+  layers.forEach(([mesh],i)=>mesh.visible=on[i]);
+  if(!$('contour').checked||!model.visible){overRen.render(overScene,cam);return;}
+  layers.forEach(([mesh])=>mesh.visible=false);
+  overRen.render(overScene,cam); // срез остаётся картинкой
+  flatLayers??=[flatLayer(skinGroup[1],new THREE.MeshNormalMaterial({side:THREE.DoubleSide}),0xff9be8,0),
+    flatLayer(tumorGroup[1],new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide}),0x39ff8e,.15),
+    flatLayer(boneGroup[1],new THREE.MeshNormalMaterial({side:THREE.DoubleSide}),0xfff2c0,0)];
+  const size=overRen.getDrawingBufferSize(new THREE.Vector2());rt.setSize(size.x,size.y);
+  const line=Math.max(1,size.x/700);edgeMat.uniforms.px.value.set(line/size.x,line/size.y);
+  flat.matrix.copy(model.matrix);
+  overRen.autoClear=false;
+  flatLayers.forEach((l,i)=>{
+    if(!on[i])return;
+    flatLayers.forEach(x=>x.m.visible=x===l);l.m.geometry=l.src.geometry;
+    overRen.setRenderTarget(rt);overRen.setClearColor(0,0);overRen.clear();overRen.render(flatScene,cam);
+    overRen.setRenderTarget(null);edgeMat.uniforms.color.value.set(l.color);edgeMat.uniforms.fill.value=l.fill;overRen.render(quadScene,quadCam);
+  });
+  overRen.autoClear=true;
+}
+ren.setAnimationLoop(()=>{if(seen4&&++frame%3===0)ren4.render(scene,cam4);const seenTime=lastTime;trackFace();if(lastTime!==seenTime)afterFrame($('video'));skinGroup[1].material.opacity=$('opSkin').value/100;front.geometry=skinGroup[1].geometry;ren.render(scene,cam3);renderOverlay();});
+
+/* ---------- фьюжн: жёсткая регистрация по взаимной информации ---------- */
+function centroid(v){
+  const s=new THREE.Vector3();let n=0,max=0;
+  for(let i=0;i<v.data.length;i+=53)max=Math.max(max,v.data[i]);
+  const thr=v.mod==='CT'?-300:max*.1;
+  for(let z=0;z<v.nz;z+=2)for(let y=0;y<v.ny;y+=4)for(let x=0;x<v.nx;x+=4)if(v.data[z*v.nx*v.ny+y*v.nx+x]>thr){
+    s.add(v.o.clone().addScaledVector(v.a,x).addScaledVector(v.b,y).addScaledVector(v.c,z));n++;}
+  return s.divideScalar(n||1);
+}
+function sampler(v){
+  const m=new THREE.Matrix3().set(v.a.x,v.b.x,v.c.x,v.a.y,v.b.y,v.c.y,v.a.z,v.b.z,v.c.z).invert().elements;
+  const {nx,ny,nz,data,o}=v,xy=nx*ny;
+  return (px,py,pz)=>{
+    const X=px-o.x,Y=py-o.y,Z=pz-o.z;
+    const i=m[0]*X+m[3]*Y+m[6]*Z,j=m[1]*X+m[4]*Y+m[7]*Z,k=m[2]*X+m[5]*Y+m[8]*Z;
+    if(!(i>=0&&j>=0&&k>=0&&i<nx-1&&j<ny-1&&k<nz-1))return null;
+    const x=i|0,y=j|0,z=k|0,fx=i-x,fy=j-y,fz=k-z,p=z*xy+y*nx+x;
+    const a=data[p]+(data[p+1]-data[p])*fx,b=data[p+nx]+(data[p+nx+1]-data[p+nx])*fx;
+    const c=data[p+xy]+(data[p+xy+1]-data[p+xy])*fx,d=data[p+xy+nx]+(data[p+xy+nx+1]-data[p+xy+nx])*fx;
+    const e=a+(b-a)*fy,f=c+(d-c)*fy;return e+(f-e)*fz;
+  };
+}
+// параметры: сдвиг (мм) и повороты (градусы) вокруг центра головы
+function mapper(T,c1,c2){
+  const R=new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(T[3]*Math.PI/180,T[4]*Math.PI/180,T[5]*Math.PI/180)).elements;
+  return (x,y,z)=>{x-=c1.x;y-=c1.y;z-=c1.z;return [R[0]*x+R[4]*y+R[8]*z+c2.x+T[0],R[1]*x+R[5]*y+R[9]*z+c2.y+T[1],R[2]*x+R[6]*y+R[10]*z+c2.z+T[2]];};
+}
+async function register(fixed,moving){
+  const c1=centroid(fixed),c2=centroid(moving),get=sampler(moving),B=32;
+  const lo2=moving.mod==='CT'?-200:0;let hi2=moving.mod==='CT'?1500:0;
+  if(!hi2){for(let i=0;i<moving.data.length;i+=53)hi2=Math.max(hi2,moving.data[i]);}
+  const bin=(v,lo,hi)=>Math.max(0,Math.min(B-1,((v-lo)/(hi-lo)*B)|0));
+  const samples=count=>{
+    const out=[],{nx,ny,nz,data}=fixed;let seed=1;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+    for(let t=0;out.length<count&&t<count*20;t++){
+      const x=rnd()*(nx-1)|0,y=rnd()*(ny-1)|0,z=rnd()*(nz-1)|0,v=data[z*nx*ny+y*nx+x];
+      if(v<dmax*.05&&rnd()>.15)continue; // немного воздуха оставляем ради контура
+      const p=fixed.o.clone().addScaledVector(fixed.a,x).addScaledVector(fixed.b,y).addScaledVector(fixed.c,z);
+      out.push([p.x,p.y,p.z,bin(v,0,dmax)]);
+    }
+    return out;
+  };
+  const score=(T,pts)=>{
+    const map=mapper(T,c1,c2),J=new Float64Array(B*B);let n=0;
+    for(const [x,y,z,a] of pts){const q=map(x,y,z),v=get(q[0],q[1],q[2]);if(v===null)continue;J[a*B+bin(v,lo2,hi2)]++;n++;}
+    if(n<pts.length*.3)return 0;
+    const A=new Float64Array(B),C=new Float64Array(B);let hj=0,ha=0,hc=0;
+    for(let i=0;i<B;i++)for(let j=0;j<B;j++){const p=J[i*B+j]/n;if(p){hj-=p*Math.log(p);A[i]+=p;C[j]+=p;}}
+    for(let i=0;i<B;i++){if(A[i])ha-=A[i]*Math.log(A[i]);if(C[i])hc-=C[i]*Math.log(C[i]);}
+    return (ha+hc)/hj;
+  };
+  const optimise=async(T,pts,step,min)=>{
+    let best=score(T,pts),it=0;
+    while(step>=min&&it++<200){
+      let moved=false;
+      for(let d=0;d<6;d++)for(const s of [step,-step]){const U=T.slice();U[d]+=s;const v=score(U,pts);if(v>best+1e-6){best=v;T=U;moved=true;break;}}
+      if(!moved)step/=2;
+      await new Promise(r=>setTimeout(r));
+    }
+    return {T,best};
+  };
+  // у КТ и МРТ разный захват по высоте и шее, поэтому пробуем несколько стартов
+  const coarse=samples(5000);let top={best:-1};
+  const starts=[[0,0,0]];for(const d of [-60,-30,30,60])starts.push([0,0,d]);
+  for(const s of starts){const r=await optimise([...s,0,0,0],coarse,12,3);if(r.best>top.best)top=r;}
+  let r=await optimise(top.T,samples(15000),4,1);
+  r=await optimise(r.T,samples(40000),1.5,.2);
+  return {T:r.T,c1,c2,score:r.best};
+}
+function resample(){
+  const {nx,ny,nz}=vol,map=mapper(sec.T,sec.c1,sec.c2),get=sampler(sec.vol),out=new Float32Array(nx*ny*nz),empty=sec.vol.mod==='CT'?-1000:0;
+  for(let z=0;z<nz;z++)for(let y=0;y<ny;y++){
+    const s=toMM(0,y,z),e=toMM(1,y,z),a=map(s.x,s.y,s.z),b=map(e.x,e.y,e.z);
+    for(let x=0;x<nx;x++){const v=get(a[0]+(b[0]-a[0])*x,a[1]+(b[1]-a[1])*x,a[2]+(b[2]-a[2])*x);out[z*nx*ny+y*nx+x]=v===null?empty:v;}
+  }
+  sec.data=out;
+}
+let secMax=1,wl={c:.5,w:1},ctwl={c:40,w:400};
+// цвет вокселя: основная серия, поверх неё вторая
+function shade(k,checkerOn){
+  const g=Math.max(0,Math.min(255,(vol.data[k]-wl.c+wl.w/2)/wl.w*255));
+  if(!sec?.data)return g;
+  const v=sec.data[k],wc=ctwl.c,ww=ctwl.w;
+  const s=Math.max(0,Math.min(255,sec.vol.mod==='CT'?(v-wc+ww/2)/ww*255:v/secMax*255));
+  if(checkerOn!==undefined)return checkerOn?s:g;
+  const m=$('mix').value/100;return g*(1-m)+s*m;
+}
+const boneGroup=[new THREE.Mesh(undefined,new THREE.MeshLambertMaterial({color:0xf3ead2,side:THREE.DoubleSide,transparent:true,opacity:.55,depthWrite:false})),
+                 new THREE.Mesh(undefined,new THREE.MeshLambertMaterial({color:0xf3ead2,side:THREE.DoubleSide,transparent:true,opacity:.45,depthWrite:false}))];
+boneGroup[1].renderOrder=-3;
+scene.add(boneGroup[0]);model.add(boneGroup[1]);
+function updateBone(){
+  const on=$('bone').checked&&sec?.data&&sec.vol.mod==='CT';
+  setMesh(boneGroup,on?surface(sec.data,vol.nx,vol.ny,vol.nz,300,toMM):null);
+  skinGroup[0].material.transparent=!!on;skinGroup[0].material.opacity=on?.25:1;skinGroup[0].material.depthWrite=!on;skinGroup[0].material.needsUpdate=true;
+}
+function redraw(){drawSlice();drawPlane();}
+function clearFusion(){sec=null;$('fuseCtl').hidden=true;$('fuseInfo').textContent='';$('bone').checked=false;updateBone();}
+async function fuse(){
+  const info=t=>$('fuseInfo').textContent=t,i=+$('series2').value;
+  if(!vol||!seriesList[i])return info('Сначала загрузи МРТ и КТ.');
+  if(i===current)return info('Во «Второй серии» выбрана та же, что и основная.');
+  $('fuse').disabled=true;
+  try{
+    const base=vol;info('Читаю вторую серию…');const v=await buildVolume(i);
+    info('Совмещаю, это может занять минуту…');await tick();
+    const reg=await register(base,v);if(vol!==base)return;
+    sec={vol:v,...reg,auto:reg.T.slice()};
+    if(v.mod!=='CT'){secMax=1;for(let k=0;k<v.data.length;k+=53)secMax=Math.max(secMax,v.data[k]);}
+    resample();manualSliders();$('fuseCtl').hidden=false;$('bone').disabled=v.mod!=='CT';
+    redraw();say('Вторая серия совмещена.');
+    info('Готово. ОБЯЗАТЕЛЬНО проверь «шахматкой»: кость, желудочки, орбиты должны переходить без ступенек на разных срезах.');
+  }catch(e){info('Ошибка: '+(e.message||e));}
+  finally{$('fuse').disabled=false;}
+}
+function manualSliders(){
+  const box=$('manual');box.innerHTML='';
+  ['сдвиг X, мм','сдвиг Y, мм','сдвиг Z, мм','поворот X, °','поворот Y, °','поворот Z, °'].forEach((name,d)=>{
+    const l=document.createElement('label'),r=document.createElement('input');
+    r.type='range';r.min=-15;r.max=15;r.step=.5;r.value=0;
+    r.onchange=()=>{sec.T[d]=sec.auto[d]+ +r.value;resample();updateBone();redraw();};
+    l.append(name+' ',r);box.append(l);
+  });
+}
+$('fuse').onclick=fuse;
+$('mix').oninput=$('checker').onchange=redraw;
+$('win').onchange=()=>{const [c,w]=$('win').value.split(',').map(Number);ctwl={c,w};redraw();};
+$('bone').onchange=updateBone;
+$('dir2').onchange=$('files2').onchange=e=>loadDicom([...e.target.files],true).catch(fail);
+
+/* ---------- срез на голове и щипок ---------- */
+const planeTex=()=>{const cv=document.createElement('canvas'),t=new THREE.CanvasTexture(cv);t.flipY=false;return t;};
+let tex=planeTex();
+const planeGeo=new THREE.BufferGeometry();
+planeGeo.setAttribute('position',new THREE.Float32BufferAttribute(12,3));
+planeGeo.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,1,0,1,1,0,1],2));
+planeGeo.setIndex([0,1,2,0,2,3]);
+const planeMat=new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide,depthTest:false});
+const planes=[new THREE.Mesh(planeGeo,planeMat),new THREE.Mesh(planeGeo,planeMat)];
+planes.forEach(m=>{m.renderOrder=1;m.frustumCulled=false;m.visible=false;});
+scene.add(planes[0]);model.add(planes[1]);
+const axisVec=a=>[vol.a,vol.b,vol.c][a];
+const planeName=a=>{const v=axisVec(a),m=[Math.abs(v.x),Math.abs(v.y),Math.abs(v.z)];return ['сагиттальная','корональная','аксиальная'][m.indexOf(Math.max(...m))];};
+function setupPlane(){
+  const sel=$('axis');sel.innerHTML='';
+  [2,1,0].forEach(a=>sel.add(new Option(planeName(a),a)));
+  sel.value=[0,1,2].find(a=>planeName(a)==='аксиальная')??2;
+  resetPlane();
+}
+function resetPlane(){
+  const n=[vol.nx,vol.ny,vol.nz][+$('axis').value];
+  $('pos').max=n-1;$('pos').value=n>>1;
+  tex.dispose();tex=planeTex();planeMat.map=tex;
+  drawPlane();
+}
+function drawPlane(){
+  if(!vol)return;
+  const {nx,ny,nz,data}=vol,N=[nx,ny,nz],ax=+$('axis').value,i=+$('pos').value;
+  const [u,v]=[[1,2],[0,2],[0,1]][ax],W=N[u],H=N[v],cv=tex.image;cv.width=W;cv.height=H;
+  const img=new ImageData(W,H),p=[0,0,0];p[ax]=i;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    p[u]=x;p[v]=y;const k=p[2]*nx*ny+p[1]*nx+p[0],g=shade(k,sec&&$('checker').checked?!!(((x/24|0)+(y/24|0))&1):undefined);
+    img.data.set(tumor&&tumor[k]?[255,g*.3,g*.3,255]:[g,g,g,g<18?0:235],(y*W+x)*4);
+  }
+  cv.getContext('2d').putImageData(img,0,0);tex.needsUpdate=true;
+  [[0,0],[W-1,0],[W-1,H-1],[0,H-1]].forEach(([x,y],n)=>{const q=[0,0,0];q[ax]=i;q[u]=x;q[v]=y;const m=toMM(...q);planeGeo.attributes.position.setXYZ(n,m.x,m.y,m.z);});
+  planeGeo.attributes.position.needsUpdate=true;
+  planes.forEach(m=>m.visible=$('showPlane').checked);
+  $('pn').textContent=`${i+1}/${N[ax]}`;
+}
+$('axis').onchange=resetPlane;$('pos').oninput=drawPlane;$('showPlane').onchange=drawPlane;
+
+let grab=null,pinched=false,handSeen=false;
+function handStep(hand,W,H){
+  const d=(a,b)=>Math.hypot((hand[a].x-hand[b].x)*W,(hand[a].y-hand[b].y)*H);
+  const ratio=d(4,8)/Math.max(d(0,9),d(5,17)*1.3,1); // щипок относительно размера ладони
+  pinched=ratio<(pinched?.55:.38);
+  if(!pinched||!vol){grab=null;return;}
+  if($('winOn').checked){ // ведём вниз: разрез глубже
+    const y=(hand[4].y+hand[8].y)/2;grab??={t:y,i:+$('depth').value};
+    $('depth').value=Math.round(Math.max(0,Math.min(100,grab.i+(y-grab.t)*200)));return;
+  }
+  const x=(hand[4].x+hand[8].x)/2,y=(hand[4].y+hand[8].y)/2,v=axisVec(+$('axis').value),name=planeName(+$('axis').value);
+  // срез едет за рукой: сагиттальный по горизонтали, остальные по вертикали
+  const t=name==='сагиттальная'?x*Math.sign(v.x):-y*Math.sign(name==='аксиальная'?v.z:-v.y);
+  if(!grab)grab={t,i:+$('pos').value};
+  const max=+$('pos').max,i=Math.round(Math.max(0,Math.min(max,grab.i+(t-grab.t)*max/.5)));
+  if(i!==+$('pos').value){$('pos').value=i;drawPlane();}
+}
+
+/* ---------- срезы и опухоль ---------- */
+/* ---------- указка: поиск яркого пятна запомненного цвета ---------- */
+const small=document.createElement('canvas'),sctx=small.getContext('2d',{willReadFrequently:true});
+let wand=null,picking=false,tipPos=null;
+function hsv(r,g,b){
+  const max=Math.max(r,g,b),d=max-Math.min(r,g,b);
+  const hue=!d?0:max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;
+  return [hue*60,max?d/max:0,max/255];
+}
+function findMarker(img,[h0,s0,v0,tol=14]){
+  const {width:W,height:H,data}=img,m=new Uint8Array(W*H);
+  for(let i=0;i<m.length;i++){
+    const [h,s,v]=hsv(data[i*4],data[i*4+1],data[i*4+2]),dh=Math.abs((h-h0+540)%360-180);
+    m[i]=dh<tol&&s>Math.max(.25,s0*.55)&&v>Math.max(.2,v0*.45)?1:0;
+  }
+  let best=null;
+  for(let i=0;i<m.length;i++){
+    if(!m[i])continue;
+    let n=0,sx=0,sy=0;const st=[i];m[i]=0;
+    while(st.length){const k=st.pop(),x=k%W,y=k/W|0;n++;sx+=x;sy+=y;
+      for(const j of [x>0?k-1:-1,x<W-1?k+1:-1,k-W,k+W])if(j>=0&&j<m.length&&m[j]){m[j]=0;st.push(j);}}
+    if(n>=8&&(!best||n>best.n))best={n,x:(sx/n+.5)/W,y:(sy/n+.5)/H};
+  }
+  return best;
+}
+const grabFrame=v=>{small.width=480;small.height=Math.round(480*v.videoHeight/v.videoWidth);sctx.drawImage(v,0,0,small.width,small.height);return sctx.getImageData(0,0,small.width,small.height);};
+$('pick').onclick=()=>{
+  if(!$('video').videoWidth){$('wandInfo').textContent='Сначала включи камеру.';return;}
+  picking=true;$('wandInfo').textContent='Теперь коснись колпачка прямо на видео.';
+};
+$('stage').addEventListener('pointerdown',e=>{
+  if(!picking)return;
+  const v=$('video'),b=$('stage').getBoundingClientRect();
+  let x=(e.clientX-b.left)/b.width;const y=(e.clientY-b.top)/b.height;
+  if(!$('stage').classList.contains('rear'))x=1-x; // фронтальная картинка зеркальная
+  const img=grabFrame(v),cx=Math.round(x*img.width),cy=Math.round(y*img.height);
+  // палец неточен: берём круг побольше и ищем в нём самый яркий цвет, кожу почти не считаем
+  const px=[],bins=new Array(36).fill(0);
+  for(let j=-18;j<=18;j++)for(let i=-18;i<=18;i++){const X=cx+i,Y=cy+j;if(i*i+j*j>324||X<0||Y<0||X>=img.width||Y>=img.height)continue;
+    const k=(Y*img.width+X)*4,c=hsv(img.data[k],img.data[k+1],img.data[k+2]);if(c[1]<.4||c[2]<.2)continue;
+    const skin=c[0]<45&&c[1]<.7,wt=c[1]*c[1]*c[2]*(skin?.15:1);px.push([...c,wt]);bins[Math.floor(c[0]/10)%36]+=wt;}
+  picking=false;
+  if(px.length<12){wand=null;$('wandInfo').textContent='Здесь яркого цвета нет. Ткни в колпачок ещё раз или выбери готовый цвет.';return;}
+  const top=bins.indexOf(Math.max(...bins))*10+5;let sx=0,sy=0,ss=0,sv=0,sw=0;
+  for(const [hu,s,val,wt] of px){if(Math.abs((hu-top+540)%360-180)>15)continue;sx+=Math.cos(hu*Math.PI/180)*wt;sy+=Math.sin(hu*Math.PI/180)*wt;ss+=s*wt;sv+=val*wt;sw+=wt;}
+  setWand([(Math.atan2(sy,sx)*180/Math.PI+360)%360,ss/sw,sv/sw,18]);
+});
+function setWand(c){
+  wand=c;picking=false;tipPos=null;
+  $('wandInfo').innerHTML=`Запомнил <span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:hsl(${c[0]},90%,50%)"></span>`;
+}
+for(const b of $('presets').querySelectorAll('button'))b.onclick=()=>setWand([+b.dataset.h,.8,.5,+b.dataset.t]);
+$('ctl').onchange=()=>{setLock(null);$('touch').hidden=true;$('wandRow').hidden=$('ctl').value!=='wand';grab=null;pinched=false;tipPos=null;};
+let wandMatrix=null;
+function wandStep(v,matrix=model.matrix){wandMatrix=matrix;} // наложение есть: срез пойдёт по голове
+const ring=(x,y)=>{const r=$('ring');r.hidden=x===null;if(x!==null){r.style.left=x*100+'%';r.style.top=y*100+'%';}};
+/* ---------- луч от камеры до кожи: где на голове кончик ---------- */
+const skinProbe=new THREE.Mesh(undefined,new THREE.MeshBasicMaterial({side:THREE.DoubleSide})),probeRay=new THREE.Raycaster();
+function touchHead(x,y,matrix){
+  if(!skinGroup[0].geometry.attributes.position)return null;
+  skinProbe.geometry=skinGroup[0].geometry;
+  const inv=matrix.clone().invert(),o=new THREE.Vector3(x,y,1e5).applyMatrix4(inv),far=new THREE.Vector3(x,y,-1e5).applyMatrix4(inv);
+  probeRay.set(o,far.sub(o).normalize());
+  return probeRay.intersectObject(skinProbe)[0]?.point??null; // ближняя к камере точка, в мм МРТ
+}
+/* срез, проходящий через точку */
+function sliceThrough(p){
+  const m=new THREE.Matrix4().makeBasis(vol.a,vol.b,vol.c).setPosition(vol.o).invert(),q=p.clone().applyMatrix4(m);
+  const i=Math.round(Math.max(0,Math.min(+$('pos').max,q.getComponent(+$('axis').value))));
+  if(i!==+$('pos').value){$('pos').value=i;drawPlane();}
+}
+let lock=null,dwell=null,lostAt=null,trail=[]; // lock: 'auto' | 'manual'
+function setLock(kind){
+  lock=kind;dwell=null;$('ring').classList.toggle('locked',!!lock);
+  $('lockBtn').textContent=lock?'🔒 Отпустить срез':'🔓 Зафиксировать срез';
+}
+$('lockBtn').onclick=()=>setLock(lock?null:'manual');
+function wandFrame(v){
+  const touch=$('touch'),now=performance.now();touch.hidden=true;
+  if(!wand){ring(null);return 'Указка: запомни цвет колпачка';}
+  const found=findMarker(grabFrame(v),wand);
+  if(!found){
+    tipPos=null;ring(null);dwell=null;
+    if(lostAt===null){
+      lostAt=now;
+      // пока палец закрывал колпачок, пятно уезжало: возвращаем срез, что был чуть раньше
+      const old=trail.filter(t=>now-t.at>350).at(-1)??trail[0];
+      if(!lock&&old&&old.i!==+$('pos').value){$('pos').value=old.i;drawPlane();}
+      trail=[];
+    }
+    return lock?'🔒 Срез зафиксирован':'Колпачок не виден: срез стоит';
+  }
+  // автофиксация снимается, когда колпачок спрятали и показали снова
+  if(lock==='auto'&&lostAt!==null&&now-lostAt>600)setLock(null);
+  lostAt=null;ring(found.x,found.y);
+  const x=found.x*v.videoWidth,y=(1-found.y)*v.videoHeight;
+  tipPos=tipPos?{x:tipPos.x+(x-tipPos.x)*.5,y:tipPos.y+(y-tipPos.y)*.5}:{x,y};
+  $('ring').style.background='';
+  if(lock)return lock==='auto'?'🔒 Зафиксировано. Спрячь колпачок и покажи снова':'🔒 Зафиксировано кнопкой';
+  if(!model.visible||!wandMatrix){dwell=null;return 'Колпачок вижу. Сначала привяжи голову (6 точек)';}
+  const hit=touchHead(tipPos.x,tipPos.y,wandMatrix);
+  if(!hit){dwell=null;return 'Колпачок вне головы: срез стоит';}
+  touch.hidden=false;touch.style.left=tipPos.x/v.videoWidth*100+'%';touch.style.top=(1-tipPos.y/v.videoHeight)*100+'%';
+  sliceThrough(hit);
+  trail.push({at:now,i:+$('pos').value});while(trail.length&&now-trail[0].at>1200)trail.shift();
+  // задержал на месте 1.5 с: фиксируем
+  if(!dwell||Math.hypot(tipPos.x-dwell.x,tipPos.y-dwell.y)>v.videoWidth*.02)dwell={x:tipPos.x,y:tipPos.y,at:now};
+  const part=(now-dwell.at)/1500;
+  if(part>=1){setLock('auto');return '🔒 Зафиксировано';}
+  if(part>.25)$('ring').style.background=`conic-gradient(rgba(0,255,100,.7) ${part*360}deg,transparent 0)`;
+  return part>.25?'Держи на месте: фиксирую…':'Веду срез по голове';
+}
+function afterFrame(v){
+  let note='';
+  if($('ctl').value==='wand'){note=wandFrame(v);
+  }else{ring(null);note=pinched?($('winOn').checked?`✊ Щипок: глубина ${$('depthInfo').textContent}`:'✊ Щипок: веду срез'):$('track').value!=='face'?$('fit').textContent.split('. Привязка')[0]:handSeen?'✋ Руку вижу: сведи пальцы':'Руку не вижу';}
+  $('hud').hidden=false;$('hudText').textContent=$('winOn').checked?note:`${note} · ${$('pn').textContent}`;
+  const src=tex.image,t=$('thumb');
+  t.hidden=$('winOn').checked||!planes.some(m=>m.visible);
+  if(vol&&src.width&&!t.hidden){const u=[[1,2],[0,2],[0,1]][+$('axis').value];t.width=src.width;t.height=src.height;t.style.aspectRatio=`${src.width*sp(u[0])}/${src.height*sp(u[1])}`;
+    const g=t.getContext('2d');g.drawImage(src,0,0);
+    // картинка в кадре растёт вверх, а строки среза идут вдоль оси объёма
+    const v2=axisVec(u[1]);t.style.transform=v2.z>0?'scaleY(-1)':'';}
+}
+
+/* ---------- просмотрщик: MPR, инструменты, линейка ---------- */
+const TOOLS=[['cross','✛','прицел'],['scroll','↕','листать'],['wl','☀','ярк./контр.'],['zoom','🔍','зум'],['pan','✋','двигать'],['ruler','📏','линейка'],['draw','✏️','контур'],['auto','✨','авто'],['paint','🖌','кисть'],['erase','🧽','ластик']];
+const bind={0:'cross',2:'wl'};
+let idx=[0,0,0],views=[],rulers=[],solo=0;
+const panes=[...document.querySelectorAll('.pane canvas')];
+const LETTER=[['L','R'],['P','A'],['S','I']]; // +X +Y +Z в координатах DICOM
+/* какая ось объёма идёт по горизонтали и вертикали окна и с каким знаком */
+function layout(n){
+  const axes=[vol.a,vol.b,vol.c],dom=v=>{const m=[Math.abs(v.x),Math.abs(v.y),Math.abs(v.z)];return m.indexOf(Math.max(...m));};
+  const comp=a=>axes[a].toArray();
+  // n: 0 аксиальное, 1 сагиттальное, 2 корональное окно; как принято в радиологии
+  const [normal,right,rs,down,ds]=[[2,0,1,1,1],[0,1,1,2,-1],[1,0,1,2,-1]][n];
+  const find=c=>[0,1,2].find(a=>dom(axes[a])===c);
+  let ax=find(normal),h=find(right),v=find(down);
+  if(ax===undefined||h===undefined||v===undefined){ax=[2,0,1][n];[h,v]=[0,1,2].filter(a=>a!==ax);}
+  return {ax,h,v,fh:Math.sign(comp(h)[right])*rs||1,fv:Math.sign(comp(v)[down])*ds||1};
+}
+const size=a=>[vol.nx,vol.ny,vol.nz][a], sp=a=>axisVec(a).length();
+function setupViewer(){
+  idx=[vol.nx>>1,vol.ny>>1,vol.nz>>1];rulers=[];solo=0;
+  wl=vol.mod==='CT'?{c:40,w:400}:{c:dmax/2,w:dmax};
+  views=[0,1,2].map(n=>({...layout(n),zoom:1,px:0,py:0,cv:panes[n],off:document.createElement('canvas')}));
+  drawSlice();
+}
+/* преобразование воксель окна -> экран */
+function geom(w){
+  const W=w.cv.width,H=w.cv.height,Lh=size(w.h)*sp(w.h),Lv=size(w.v)*sp(w.v);
+  const s=Math.min(W/Lh,H/Lv)*w.zoom,sx=w.fh*s*sp(w.h),sy=w.fv*s*sp(w.v);
+  return {sx,sy,tx:W/2+w.px-sx*size(w.h)/2,ty:H/2+w.py-sy*size(w.v)/2};
+}
+function drawPane(w){
+  const cv=w.cv,dpr=Math.min(2,devicePixelRatio||1),cw=Math.round(cv.clientWidth*dpr),ch=Math.round(cv.clientHeight*dpr);
+  if(!cw)return;if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch;}
+  const {nx,ny,data}=vol,W=size(w.h),H=size(w.v),off=w.off;off.width=W;off.height=H;
+  const img=new ImageData(W,H),p=[0,0,0],check=sec&&$('checker').checked;p[w.ax]=idx[w.ax];
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    p[w.h]=x;p[w.v]=y;const k=p[2]*nx*ny+p[1]*nx+p[0],g=shade(k,check?!!(((x/24|0)+(y/24|0))&1):undefined);
+    img.data.set(tumor&&tumor[k]?[255,g*.35,g*.35,255]:[g,g,g,255],(y*W+x)*4);
+  }
+  off.getContext('2d').putImageData(img,0,0);
+  const c=cv.getContext('2d'),t=geom(w),X=h=>t.tx+t.sx*h,Y=v=>t.ty+t.sy*v;
+  c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,cw,ch);
+  c.setTransform(t.sx,0,0,t.sy,t.tx,t.ty);c.drawImage(off,0,0);c.setTransform(1,0,0,1,0,0);
+  c.lineWidth=dpr;c.strokeStyle='rgba(80,180,255,.7)';c.beginPath();
+  const x=X(idx[w.h]+.5),y=Y(idx[w.v]+.5),gap=12*dpr;
+  c.moveTo(0,y);c.lineTo(x-gap,y);c.moveTo(x+gap,y);c.lineTo(cw,y);c.moveTo(x,0);c.lineTo(x,y-gap);c.moveTo(x,y+gap);c.lineTo(x,ch);c.stroke();
+  c.font=`${12*dpr}px sans-serif`;c.fillStyle=c.strokeStyle='#ff0';
+  for(const r of rulers)if(r.ax===w.ax&&r.i===idx[w.ax]){
+    c.beginPath();c.moveTo(X(r.a[0]),Y(r.a[1]));c.lineTo(X(r.b[0]),Y(r.b[1]));c.stroke();
+    for(const q of [r.a,r.b]){c.beginPath();c.arc(X(q[0]),Y(q[1]),3*dpr,0,7);c.fill();}
+    c.fillText(length(w,r).toFixed(1)+' мм',X(r.b[0])+6*dpr,Y(r.b[1])-6*dpr);
+  }
+  c.fillStyle='#fa4';
+  const letter=(a,f)=>{const v=axisVec(a).toArray(),m=v.map(Math.abs),i=m.indexOf(Math.max(...m));return LETTER[i][v[i]*f>0?0:1];};
+  c.textAlign='center';
+  c.fillText(letter(w.h,-w.fh),10*dpr,ch/2-4*dpr);c.fillText(letter(w.h,w.fh),cw-10*dpr,ch/2-4*dpr);
+  c.fillText(letter(w.v,-w.fv),cw/2+10*dpr,14*dpr);c.fillText(letter(w.v,w.fv),cw/2+10*dpr,ch-6*dpr);
+  c.textAlign='left';c.fillText(`${planeName(w.ax)} ${idx[w.ax]+1}/${size(w.ax)}`,6*dpr,14*dpr);
+}
+const length=(w,r)=>Math.hypot((r.b[0]-r.a[0])*sp(w.h),(r.b[1]-r.a[1])*sp(w.v));
+let queued=false;
+function drawSlice(){
+  if(!vol||!views.length||queued)return;queued=true;
+  requestAnimationFrame(()=>{queued=false;views.forEach(drawPane);});
+}
+new ResizeObserver(()=>drawSlice()).observe($('grid'));
+
+function bar(){
+  const box=$('bar');box.innerHTML='';
+  const add=(icon,name,onclick)=>{const b=document.createElement('button');b.innerHTML=`${icon}<small>${name}</small>`;b.title=name;b.onclick=onclick;box.append(b);return b;};
+  for(const [id,icon,name] of TOOLS){
+    const b=add(icon,name,()=>{bind[0]=id;bar();});
+    b.oncontextmenu=e=>{e.preventDefault();if(e.pointerType==='touch')return;bind[2]=id;bar();};
+    const mark=(bind[0]===id?'Л':'')+(bind[2]===id?'П':'');
+    if(mark){b.classList.add('on');b.insertAdjacentHTML('beforeend',`<b>${mark}</b>`);}
+  }
+  const one=$('grid').classList.contains('one');
+  add('▦',one?'MPR':'1 окно',()=>{if(one)$('grid').classList.remove('one');else showSolo(solo);bar();drawSlice();});
+  if(one)add('⇄','плоскость',()=>{showSolo((solo+1)%3);drawSlice();});
+  add('⟲','сброс',()=>{if(!vol)return;views.forEach(w=>{w.zoom=1;w.px=w.py=0;});wl=vol.mod==='CT'?{c:40,w:400}:{c:dmax/2,w:dmax};ctwl={c:40,w:400};$('win').value='40,400';redraw();});
+  add('🗑','линейки',()=>{rulers=[];drawSlice();});
+  const big=$('viewer').classList.contains('big');
+  add(big?'✕':'⛶',big?'свернуть':'экран',()=>{$('viewer').classList.toggle('big');document.body.style.overflow=big?'':'hidden';bar();drawSlice();});
+}
+function showSolo(n){
+  solo=n;$('grid').classList.add('one');
+  [...$('grid').children].forEach((p,i)=>p.classList.toggle('solo',i===n));
+}
+addEventListener('keydown',e=>{if(e.key==='Escape'&&$('viewer').classList.contains('big')){$('viewer').classList.remove('big');document.body.style.overflow='';bar();drawSlice();}});
+bar();
+
+let contours=new Map(),history=[],stroke=null;
+const snapshot=()=>{history.push({t:tumor&&tumor.slice(),c:new Map(contours)});if(history.length>8)history.shift();};
+function showTumor(note=''){
+  let n=0;if(tumor)for(let i=0;i<tumor.length;i++)n+=tumor[i];
+  if(n){
+    tumorStamp++;setMesh(tumorGroup,surface(tumor,vol.nx,vol.ny,vol.nz,.5,toMM));
+    const ml=n*Math.abs(vol.a.dot(new THREE.Vector3().crossVectors(vol.b,vol.c)))/1000;
+    $('tinfo').textContent=`Объём выделения ≈ ${ml.toFixed(1)} мл. ${note}`;
+  }else{setMesh(tumorGroup,null);$('tinfo').textContent=note;}
+  drawSlice();drawPlane();
+}
+/* расстояние со знаком: внутри плюс, снаружи минус */
+function signedDist(m,W,H){
+  const run=target=>{
+    const d=new Float32Array(W*H);for(let i=0;i<d.length;i++)d[i]=m[i]===target?0:1e6;
+    const relax=(x,y,dx,dy,c)=>{const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<W&&Y<H&&d[Y*W+X]+c<d[y*W+x])d[y*W+x]=d[Y*W+X]+c;};
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){relax(x,y,-1,0,1);relax(x,y,0,-1,1);relax(x,y,-1,-1,1.41);relax(x,y,1,-1,1.41);}
+    for(let y=H-1;y>=0;y--)for(let x=W-1;x>=0;x--){relax(x,y,1,0,1);relax(x,y,0,1,1);relax(x,y,1,1,1.41);relax(x,y,-1,1,1.41);}
+    return d;
+  };
+  const out=run(1),ins=run(0);return ins.map((v,i)=>v-out[i]);
+}
+function fromContours(){
+  const {nx,ny,nz}=vol,n=nx*ny;tumor=new Uint8Array(n*nz);
+  const zs=[...contours.keys()].sort((a,b)=>a-b),sd=new Map(zs.map(z=>[z,signedDist(contours.get(z),nx,ny)]));
+  zs.forEach((z,j)=>{
+    tumor.set(contours.get(z),z*n);
+    const next=zs[j+1];if(next===undefined)return;
+    for(let k=z+1;k<next;k++){const t=(k-z)/(next-z),A=sd.get(z),B=sd.get(next);for(let i=0;i<n;i++)tumor[k*n+i]=A[i]*(1-t)+B[i]*t>0?1:0;}
+  });
+}
+function addContour(pts,z){
+  const {nx,ny}=vol,c=document.createElement('canvas');c.width=nx;c.height=ny;
+  const g=c.getContext('2d');g.beginPath();pts.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();g.fill();
+  const d=g.getImageData(0,0,nx,ny).data,m=new Uint8Array(nx*ny);let n=0;
+  for(let i=0;i<m.length;i++)if(d[i*4+3]>127){m[i]=1;n++;}
+  if(n<4)return;
+  snapshot();contours.set(z,m);fromContours();
+  showTumor(`Обведено срезов: ${contours.size}.`+(contours.size<2?' Теперь перелистни и обведи на другом.':''));
+}
+function dab(w,q,i,val){
+  const {nx,ny}=vol,r=+$('brush').value*Math.min(sp(w.h),sp(w.v));tumor??=new Uint8Array(vol.data.length);
+  const rh=r/sp(w.h),rv=r/sp(w.v),p=[0,0,0];p[w.ax]=i;
+  for(let v=Math.max(0,q[1]-rv|0);v<=Math.min(size(w.v)-1,q[1]+rv);v++)for(let u=Math.max(0,q[0]-rh|0);u<=Math.min(size(w.h)-1,q[0]+rh);u++){
+    if(((u+.5-q[0])/rh)**2+((v+.5-q[1])/rv)**2>1)continue;
+    p[w.h]=u;p[w.v]=v;tumor[p[2]*nx*ny+p[1]*nx+p[0]]=val;
+    const c=contours.get(p[2]);if(c)c[p[1]*nx+p[0]]=val;
+  }
+}
+function autoGrow(x0,y0,z0){
+  const {nx,ny,nz,data}=vol,n=nx*ny,R=+$('rad').value,p0=toMM(x0,y0,z0);
+  const near=(x,y,z)=>{let s=0,c=0;for(let k=-1;k<=1;k++)for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const X=x+i,Y=y+j,Z=z+k;if(X>=0&&Y>=0&&Z>=0&&X<nx&&Y<ny&&Z<nz){s+=data[Z*n+Y*nx+X];c++;}}return s/c;};
+  let s=0,s2=0,c=0;for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const v=data[z0*n+(y0+j)*nx+x0+i];s+=v;s2+=v*v;c++;}
+  const mean=s/c,sd=Math.sqrt(Math.max(0,s2/c-mean*mean)),tol=+$('tol').value/15*Math.max(2*sd,dmax*.05);
+  const flood=(ok)=>{
+    const m=new Uint8Array(data.length),seed=z0*n+y0*nx+x0,st=[seed];m[seed]=1;
+    while(st.length){const i=st.pop(),x=i%nx,y=(i/nx|0)%ny,z=i/n|0;
+      for(const [X,Y,Z] of [[x-1,y,z],[x+1,y,z],[x,y-1,z],[x,y+1,z],[x,y,z-1],[x,y,z+1]]){
+        if(X<0||Y<0||Z<0||X>=nx||Y>=ny||Z>=nz)continue;const j=Z*n+Y*nx+X;
+        if(!m[j]&&ok(j,X,Y,Z)){m[j]=1;st.push(j);}}}
+    return m;
+  };
+  const raw=flood((j,x,y,z)=>toMM(x,y,z).distanceTo(p0)<=R&&Math.abs(data[j]-mean)<=tol);
+  // срезаем тонкие «протоки» к сосудам и оболочкам: сжать на воксель, взять связное, вернуть
+  const six=[1,-1,nx,-nx,n,-n],core=raw.map((v,i)=>v&&six.every(d=>raw[i+d])?1:0),seed=z0*n+y0*nx+x0;
+  let out=raw;
+  if(core[seed]){const main=flood(j=>core[j]);out=raw.map((v,i)=>v&&(main[i]||six.some(d=>main[i+d]))?1:0);}
+  let edge=false;
+  for(let i=0;i<out.length&&!edge;i++)if(out[i]&&toMM(i%nx,(i/nx|0)%ny,i/n|0).distanceTo(p0)>R-2)edge=true;
+  snapshot();contours.clear();tumor=out;
+  showTumor(edge?'Упёрлось в границу радиуса: похоже, протекло. Уменьши допуск или обведи контуром.':'Проверь на всех срезах.');
+}
+const pointers=new Map();let pinch=null;
+const clamp=(v,a)=>Math.max(0,Math.min(size(a)-1,Math.floor(v)));
+panes.forEach((cv,n)=>{
+  const pos=e=>{const b=cv.getBoundingClientRect(),k=cv.width/b.width;return [(e.clientX-b.left)*k,(e.clientY-b.top)*k];};
+  const vox=(w,[x,y])=>{const t=geom(w);return [(x-t.tx)/t.sx,(y-t.ty)/t.sy];};
+  const zoomAt=(w,f,[x,y])=>{const z=Math.max(.5,Math.min(12,w.zoom*f)),r=z/w.zoom,dx=x-cv.width/2,dy=y-cv.height/2;w.px=dx-(dx-w.px)*r;w.py=dy-(dy-w.py)*r;w.zoom=z;};
+  cv.oncontextmenu=e=>e.preventDefault();
+  cv.ondblclick=()=>{if($('grid').classList.contains('one'))$('grid').classList.remove('one');else showSolo(n);bar();drawSlice();};
+  cv.onwheel=e=>{if(!vol)return;e.preventDefault();const w=views[n];idx[w.ax]=clamp(idx[w.ax]+Math.sign(e.deltaY),w.ax);drawSlice();};
+  cv.onpointerdown=e=>{
+    if(!vol)return;e.preventDefault();cv.setPointerCapture(e.pointerId);
+    const w=views[n],s=pos(e);pointers.set(e.pointerId,s);
+    if(pointers.size===2){stroke=null;const [a,b]=[...pointers.values()];pinch={d:Math.hypot(a[0]-b[0],a[1]-b[1]),m:[(a[0]+b[0])/2,(a[1]+b[1])/2]};return;}
+    const tool=e.button===1?'pan':bind[e.button===2?2:0],q=vox(w,s),i=idx[w.ax];
+    stroke={tool,n,last:s,q,pts:[q],acc:0};
+    const p=[0,0,0];p[w.ax]=i;p[w.h]=clamp(q[0],w.h);p[w.v]=clamp(q[1],w.v);
+    if(tool==='cross'){idx=p;}
+    else if(tool==='auto'){stroke=null;return autoGrow(...p);}
+    else if(tool==='draw'&&w.ax!==2){stroke=null;$('tinfo').textContent=`Контур обводится только в плоскости съёмки (${planeName(2)}). В этом окне пользуйся кистью.`;return;}
+    else if(tool==='ruler'){stroke.r={ax:w.ax,i,a:q,b:q};rulers.push(stroke.r);}
+    else if(tool==='paint'||tool==='erase'){snapshot();dab(w,q,i,tool==='paint'?1:0);}
+    drawSlice();
+  };
+  cv.onpointermove=e=>{
+    if(!pointers.has(e.pointerId))return;
+    const w=views[n],s=pos(e);pointers.set(e.pointerId,s);
+    if(pinch&&pointers.size===2){
+      const [a,b]=[...pointers.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]),m=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+      zoomAt(w,d/pinch.d,m);w.px+=m[0]-pinch.m[0];w.py+=m[1]-pinch.m[1];pinch={d,m};return drawSlice();
+    }
+    if(!stroke||stroke.n!==n)return;
+    const dx=s[0]-stroke.last[0],dy=s[1]-stroke.last[1],q=vox(w,s);stroke.last=s;
+    switch(stroke.tool){
+      case 'pan':w.px+=dx;w.py+=dy;break;
+      case 'zoom':zoomAt(w,Math.exp(-dy/200),[cv.width/2,cv.height/2]);break;
+      case 'scroll':{stroke.acc+=dy/6;const k=Math.trunc(stroke.acc);stroke.acc-=k;idx[w.ax]=clamp(idx[w.ax]+k,w.ax);break;}
+      case 'wl':{ // вправо-влево контраст, вверх-вниз яркость; меняется та серия, что сейчас видна
+        const ct=sec&&+$('mix').value>50,t=ct?ctwl:wl,unit=ct?(sec.vol.mod==='CT'?t.w:secMax):t.w;
+        if(ct&&sec.vol.mod!=='CT')return;
+        t.w=Math.max(unit*.02,t.w+dx*unit/300);t.c+=dy*unit/300;redraw();return;}
+      case 'cross':idx[w.h]=clamp(q[0],w.h);idx[w.v]=clamp(q[1],w.v);break;
+      case 'ruler':stroke.r.b=q;break;
+      case 'paint':case 'erase':dab(w,q,idx[w.ax],stroke.tool==='paint'?1:0);break;
+      case 'draw':stroke.pts.push(q);drawSlice();requestAnimationFrame(()=>{
+        if(!stroke?.pts)return;const c=cv.getContext('2d'),t=geom(w);c.strokeStyle='#0f6';c.lineWidth=2;c.beginPath();
+        stroke.pts.forEach(([u,v],i)=>c[i?'lineTo':'moveTo'](t.tx+t.sx*u,t.ty+t.sy*v));c.stroke();});return;
+    }
+    drawSlice();
+  };
+  cv.onpointerup=cv.onpointercancel=e=>{
+    pointers.delete(e.pointerId);if(pointers.size<2)pinch=null;
+    const s=stroke;if(!s||s.n!==n)return;stroke=null;
+    if(s.tool==='draw')addContour(s.pts,idx[2]);
+    else if(s.tool==='paint'||s.tool==='erase'){showTumor();drawPlane();}
+    else if(s.tool==='ruler'&&length(views[n],s.r)<1)rulers.pop();
+    drawSlice();
+  };
+});
+$('undoT').onclick=()=>{const h=history.pop();if(!h)return;tumor=h.t;contours=h.c;showTumor('Отменено.');};
+function setBig(on){
+  const box=$('screen'),v=$('video');
+  box.style.setProperty('--ar',v.videoWidth?v.videoWidth/v.videoHeight:16/9);
+  box.classList.toggle('big',on);document.body.style.overflow=on?'hidden':'';
+  $('full').textContent=on?'✕ Свернуть':'⛶ На весь экран';
+  // iPhone не даёт настоящий полный экран, там остаётся растянутое окно
+  if(on)box.requestFullscreen?.().catch(()=>{});else if(document.fullscreenElement)document.exitFullscreen();
+}
+$('full').onclick=()=>setBig(!$('screen').classList.contains('big'));
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&$('screen').classList.contains('big'))setBig(false);});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&$('screen').classList.contains('big'))setBig(false);});
+$('dir').onchange=$('files').onchange=e=>loadDicom([...e.target.files]).catch(fail);
+$('series').onchange=e=>{model.visible=false;pose=null;useSeries(+e.target.value).catch(fail);};
+$('demo').onclick=async()=>{$('seriesRow').hidden=true;$('report').textContent='';say('Строю…');await tick();demoVolume();};
+$('rebuild').onclick=()=>{if(vol){resetMarker();picks=[];ref=null;model.visible=false;pose=null;buildSkin();drawMarkers();updatePrompt();}};
+$('rad').oninput=()=>$('rn').textContent=$('rad').value;
+$('clearT').onclick=()=>{snapshot();tumor=null;contours=new Map();$('tinfo').textContent='';setMesh(tumorGroup,null);drawSlice();drawPlane();};
+window.__t={get picks(){return picks},solvePnP,corners,markerPose,detectMarkers,get link(){return link},get model(){return model},persCam,findMarker,touchHead,get q(){return pose?.q},get views(){return views},get idx(){return idx},get rulers(){return rulers},get wl(){return wl},register,fuse,get sec(){return sec},handStep,fit,THREE,loadDicom,get vol(){return vol},get picks(){return picks}};
+</script></body></html>
